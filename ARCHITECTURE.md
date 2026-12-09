@@ -1,0 +1,121 @@
+# Architecture
+
+This kit lets one person direct work on their own
+PC from a phone, with an AI partner doing the
+planning and checking.
+
+## The pieces
+
+- **Owner.** The human. Talks to the director,
+  approves jobs on Telegram, and makes the final
+  decisions, including whether a finished job's
+  result is published.
+- **Director (alpha).** The owner's AI partner.
+  Turns requests into job papers, issues them to
+  the repository, reads the reports that come
+  back, and decides the next step with the owner.
+  The director is a role, not a program in this
+  repository; see `agents/alpha.md`.
+- **Served repository.** A GitHub repository the
+  owner owns (kept private). Job papers, reports
+  and the seat record travel inside it. It is the
+  shared state between the director and the PC:
+  conversations can be forgotten, the repository
+  cannot.
+- **Resident dispatcher.** A program from
+  `scripts/` that runs on the owner's PC. It polls
+  the served repository, and for each new job paper
+  asks the owner for approval on Telegram. After
+  approval it runs the job, parks the result, and
+  finalizes it into the repository as a report.
+- **Local agent (gamma).** The AI on the owner's
+  PC that carries out agent jobs. It works with
+  file tools only and has no shell. See
+  `agents/gamma-unreal.md`.
+- **Pipeline Switch.** A small window on the PC
+  for starting and stopping the dispatcher, and
+  for handing the seat to a second PC.
+- **Catalog.** A per-PC local file
+  (`.pipeline-local/operations/catalog.json`)
+  listing the fixed operations this PC offers.
+  Only operations registered here can ever run as
+  commands. Registration is done by the owner, on
+  the PC, never by a job paper.
+- **External workspace.** A folder on the PC,
+  registered in `.pipeline-local/external-workspace.json`,
+  that jobs may read and write under declared
+  paths. For jobs that use the workspace, files
+  listed as protected are hashed before and
+  after the job; a change stops the job.
+
+## How a job flows
+
+1. The director writes a job paper to
+   `jobs/inbox/` in the served repository.
+2. The dispatcher sees the paper and sends the
+   owner an approval request on Telegram. The
+   approval is bound to the paper's exact content
+   (its hash). Editing the paper invalidates it.
+3. The owner approves (or not). Nothing runs
+   before approval.
+4. The job runs in one of three forms:
+   - **Agent job.** The local agent does file work
+     and returns one report.
+   - **Fixed operation.** A catalog entry runs with
+     typed arguments from the paper. The paper can
+     never name a command or a program.
+   - **Script job.** A script file on the PC, named
+     in the paper together with its SHA-256. The
+     executor re-checks the hash before running;
+     a mismatch means the job does not run.
+5. The result is parked. Publication — committing
+   the report and deliverables into the repository
+   — happens when the owner publishes it from the
+   PC, or automatically when the paper declares
+   `publication: auto`.
+6. The director reads the report and checks it
+   against the paper before proposing anything
+   further.
+
+## Safety model
+
+- Nothing runs without the owner's Telegram
+  approval, one job at a time. Approvals are
+  accepted only from the owner's registered chat
+  id, are bound to the paper's hash, and are
+  one-time.
+- The agent route has no shell. Command execution
+  exists only in the two pre-arranged forms above:
+  the local catalog, and hash-pinned scripts.
+- Secrets (the Telegram bot token and chat id)
+  live in the owner's Windows user environment
+  variables. They are never written into the
+  repository, a paper, a report or a log.
+- Local state (`.pipeline-local/`) is never
+  committed. It holds the installation identity,
+  the repository binding, the catalog, the
+  workspace registration and publication
+  decisions.
+- A job that cannot proceed inside its paper's
+  boundaries stops and reports why. It does not
+  improvise, and it does not widen its own
+  permissions.
+
+## Two PCs (optional)
+
+An installation can exist on two PCs. A single
+seat record in the served repository
+(`control/active-installation.json`) says which PC
+is active. Only the active PC's dispatcher runs
+jobs. Handing the seat over is an explicit action
+in the Pipeline Switch; the other PC never starts
+on its own. With one PC, that PC simply holds the
+seat and the handover never happens.
+
+## Where things live
+
+- Papers: `jobs/inbox/<job_id>.md`
+- Reports: `docs/job-reports/<job_id>.md`
+- Contracts for each job family: `contracts/`
+- Mechanism: `scripts/`
+- Local state (not committed): `.pipeline-local/`

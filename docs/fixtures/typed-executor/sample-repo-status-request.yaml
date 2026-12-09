@@ -1,0 +1,15 @@
+# Sample Typed Executor request (non-executing fixture)
+
+# Documentation / schema example only. Not wired to any runner.
+# Forbidden: command/shell/argv fields.
+
+schema_version: 1
+operation: REPO_STATUS
+operation_version: 1
+request_id: 00000000-0000-4000-8000-000000000001
+correlation_id: 00000000-0000-4000-8000-000000000002
+job_id: JOB-MOBILE-FIRST-AGENT-EXECUTOR-ARCH-001
+repo: your-account/your-served-repo
+workspace_root: "C:/path/to/your/clone"
+requested_by: agent_adapter
+params: {}
