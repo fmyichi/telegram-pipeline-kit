@@ -35,12 +35,15 @@ That is an expected part of the setup — press Run.
 There is nothing to judge; every Run button that
 appears during Part 1 belongs to the setup.
 
-When setup completes, the AI shows you a passphrase.
-You then approve one test job on Telegram (by
-pressing its "Execute this Job" button), and the
-report that comes back must contain the same
-passphrase. If it matches, the loop between your
-phone and your PC works.
+When setup completes, you approve one test job on
+Telegram (by pressing its "Execute this Job"
+button). The report that comes back contains a
+line copied from a record on your own PC, and
+your AI compares the two in front of you. If they
+match, the loop between your phone and your PC
+works. After that, your AI hands you a short text
+to give to the AI you normally talk to, so that
+AI can start sending jobs to this PC too.
 
 Keep your working copy of this repository private.
 Job papers and reports travel inside it, and they
@@ -128,7 +131,7 @@ Do these steps in order.
 1. In the clone, set the git config value
    `core.autocrlf` to `false`. Also check that
    `user.name` and `user.email` are set (in the
-   clone or globally): steps 10 and 12 ask git
+   clone or globally): steps 9 and 11 ask git
    to commit, and git refuses without an
    identity. If they are missing, ask the owner
    for the values one at a time, naming each
@@ -233,41 +236,34 @@ Do these steps in order.
    reuse an existing folder that holds the owner's
    other work. The folder must be outside the
    repository clone: not inside it, and not a folder
-   that contains it. The registration in step 9 is
+   that contains it. The registration in step 8 is
    refused otherwise.
 
-8. Create `passphrase.txt` in that folder. Its
-   content is three random English words joined by
-   hyphens (for example the shape of
-   `amber-otter-lantern`; do not use that example).
-   This string is the owner's verification key.
-   **Show it to the owner now** and ask them to keep
-   it at hand: they will need it before the test
-   job's approval arrives.
-
-9. Register the workspace. Write
+8. Register the workspace. Write
    `.pipeline-local\external-workspace.json` in the
    clone, with exactly two keys:
    - `root`: the **absolute** path of the folder
      from step 7.
-   - `protected_files`: a list holding the
-     **absolute** path of the `passphrase.txt`
-     file from step 8 (the full path, not just
-     the file name).
+   - `protected_files`: an empty list, `[]`.
+     This list names files inside the workspace
+     that jobs must never change. It starts empty:
+     entries are added later, when a real project
+     begins and its important files are known.
    Then verify what you wrote by checking it
    yourself: the file parses as JSON, the root
-   folder exists, the root is neither the clone,
-   inside the clone, nor a folder containing the
-   clone, and the protected file exists inside
-   the root. If any check fails, fix the file
-   and check again; if it still fails after two
-   attempts, stop and report what you found. Do
-   not improvise changes to the mechanism's
-   scripts to make it pass. The smoke test in
-   step 12 is the real end-to-end proof of this
-   registration.
+   folder exists, and the root is neither the
+   clone, inside the clone, nor a folder
+   containing the clone. If any check fails, fix
+   the file and check again; if it still fails
+   after two attempts, stop and report what you
+   found. Do not improvise changes to the
+   mechanism's scripts to make it pass. Jobs
+   that later work on files in the workspace are
+   checked against this registration: a paper
+   that names a path outside the registered root
+   is refused.
 
-10. Record the installation. Create
+9. Record the installation. Create
    `PIPELINE_INSTALLATION.md` in the clone root:
    a short note saying this PC serves the
    repository from step 2 with this kit, and
@@ -287,7 +283,7 @@ Do these steps in order.
    themselves; wait for them to say they are
    done, then continue.
 
-11. Now stop and hand the owner Part 2 of this
+10. Now stop and hand the owner Part 2 of this
    document, one step at a time, together with
    the exact command that opens the Pipeline
    Switch on this PC:
@@ -299,10 +295,10 @@ Do these steps in order.
    in advance.
    Do not continue until the owner says the Part 2
    steps are done. No approval can arrive yet: the
-   smoke-test paper is placed only in step 12,
+   smoke-test paper is placed only in step 11,
    after the dispatcher has started once.
 
-12. Place the smoke-test paper. Only now, after
+11. Place the smoke-test paper. Only now, after
    the owner confirms Part 2 is done and the
    dispatcher has been started once: copy the
    template in Part 3 into
@@ -333,12 +329,11 @@ Do these steps in order.
    the owner. The signal that matters is the
    approval offer that follows.
 
-13. Final report to the owner:
+12. Final report to the owner:
     - the installation id from step 3
     - the clone path and the workspace folder path
     - the list of registration files you created
-    - the passphrase from step 8, shown again
-    - the Pipeline Switch command from step 11,
+    - the Pipeline Switch command from step 10,
       in its own code block
     Then tell the owner: the dispatcher is
     running, and the paper has been placed. When
@@ -347,9 +342,57 @@ Do these steps in order.
     button. A "Job started" notice then appears:
     that is the sign that the reception program
     accepted the job and has begun running it.
-    When the report comes back, compare the
-    passphrase in it with the one above. A match
-    means setup is complete.
+    When the report comes back, read the
+    Canonical commit line in it and compare it
+    with the same line in
+    `PIPELINE_INSTALLATION.md` (show the owner
+    both lines). A match means the job really
+    ran on this PC, and setup is complete.
+
+13. Hand over to the owner's director AI. When
+    the smoke test has completed and the lines
+    matched, present the following to the owner,
+    one item at a time, in this order. Do not
+    present the next item until the owner says
+    the previous one is done.
+
+    First, this explanation, in your own words
+    but with this content: "Setup is complete.
+    One thing remains before your usual AI can
+    give jobs to this PC: that AI must be
+    connected to the GitHub repository this
+    setup created (the served repository named
+    in this setup). Until it is connected, it
+    cannot place job papers or read reports.
+    Connect it in that AI's own GitHub
+    connection settings, and give it access to
+    this repository. How the connection is made
+    depends on the AI service you use."
+
+    Second, when the owner says the connection
+    is done, give them the handover text below,
+    in a code block, exactly as written, and
+    tell them: paste this into the chat with
+    your director AI.
+
+    ```
+    You are the director for my Telegram Pipeline Kit installation.
+    The served repository is our shared state: job papers, reports and outcomes live there, not in this chat.
+    Before writing your first paper, read three files in the repository: `agents/alpha.md` (your role), `jobs/README.md` (how papers and reports are laid out), and `contracts/job-inbox-minimal.md` (the paper format and its rules).
+    The rules that matter most:
+    - A job paper in `jobs/inbox/` is the only way to ask the local agent to work. Nothing runs before I approve it on Telegram, one job at a time.
+    - A job is done when the repository's outcome record says COMPLETED and you have checked the report against the paper — not when the report alone claims success.
+    - Never put secrets (tokens, keys, passwords) in a paper or a report.
+    - The local agent cannot improvise commands. A paper must be self-contained: goal, exact task, deliverable, boundaries.
+    - Unless a paper declares `publication: auto`, a finished job waits for my Publish decision on my PC.
+    Start with a small read-only job so we can watch one full round together.
+    ```
+
+    Third, tell the owner: you can now ask your
+    director AI for a first small job, and
+    approve it on Telegram in the same way as
+    the smoke test. Your work as the setup AI
+    ends here.
 
 ---
 
@@ -579,9 +622,10 @@ When the approval arrives, press its
 **"Execute this Job"** button. A "Job started"
 notice then appears on Telegram: that is the
 sign that the reception program accepted the job
-and has begun running it. Afterwards, compare
-the passphrase in the report with the one your AI
-showed you during setup.
+and has begun running it. Afterwards, your AI
+compares the line in the report with the
+installation record on your PC and tells you
+whether they match.
 
 ---
 
@@ -597,38 +641,35 @@ job_id: JOB-SMOKE-001
 created_at: <SETUP DATE AND TIME, ISO 8601 WITH OFFSET>
 created_by: setup
 target_agent: gamma
-type: external_workspace_poc
+type: agent_task_poc
 intake_allow_paths: docs/job-reports/JOB-SMOKE-001.md
 intake_preferred_adapter: cursor_cli_v1
-external_allow_paths: passphrase.txt
 publication: auto
 ---
 
 # Goal
 
 Smoke test for a fresh installation. Read the
-passphrase file in the registered workspace and
-report the exact string it contains, so the owner
-can confirm that a job approved on Telegram really
-reached this PC and read this workspace.
+installation record in this repository and copy
+its Canonical commit line into the report, so the
+owner can confirm that a job approved on Telegram
+really reached this PC and was carried out here.
 
 # Task
 
-Open passphrase.txt in the external workspace, read
-its full contents, and report the string exactly as
-written, with no additions or changes.
+Open PIPELINE_INSTALLATION.md in this repository,
+find the line that records the Canonical commit,
+and write it into the report exactly as written.
 
 # Deliverable
 
 The report at docs/job-reports/JOB-SMOKE-001.md,
-stating the passphrase string verbatim.
+stating the Canonical commit line verbatim.
 
 # Boundaries
 
-- Read only. Do not modify the passphrase file or
-  anything else in the workspace.
-- The passphrase file is a protected file; it must
-  be unchanged after the run.
+- Read only, apart from writing the report file.
+  Do not modify anything else in the repository.
 
 # Safety
 
@@ -707,6 +748,10 @@ stating the passphrase string verbatim.
   in the binding (Part 1, step 4) differs from
   the clone's `origin`. Ask your AI to compare
   the two and correct the binding.
-- **The passphrase does not match.** Do not approve
-  further jobs. Ask your AI to re-check the
-  workspace registration (Part 1, step 9).
+- **The line in the smoke test report does not
+  match the installation record.** Do not approve
+  further jobs. Ask your AI to show you both
+  lines side by side and to check the repository
+  binding (Part 1, step 4): a mismatch usually
+  means the job read a different repository's
+  record than this installation's.
