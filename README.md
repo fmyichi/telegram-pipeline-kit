@@ -6,6 +6,9 @@ approve them on Telegram before anything runs.
 **New here?** Follow the illustrated quickstart:
 https://front-mission.net/quickstart/
 
+**Free.** The kit is free under the MIT license.
+There is no paid edition and no feature split.
+
 You write a short job paper (a Markdown file in this
 repository). A small dispatcher on your PC notices
 it, asks you on Telegram, and only after your
