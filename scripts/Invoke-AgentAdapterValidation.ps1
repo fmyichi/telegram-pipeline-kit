@@ -306,6 +306,95 @@ else {
             Write-Val ("VAL_EXT_DECL_NOT_REQUIRED=FAIL task={0} summary={1} hasKey={2}" -f $plainTask, $plainSummary, $plainHas)
             $fail++
         }
+
+        # DISPATCH-075: empty list is a declaration; missing and JSON null stay refused.
+        function Get-AaDeclDiagValue($Payload, [string]$Name) {
+            $node = Get-AaDeclChild $Payload 'diagnostics'
+            if ($node -is [System.Collections.IDictionary] -and $node.Contains($Name)) { return [string]$node[$Name] }
+            if ($null -ne $node -and $null -ne $node.PSObject.Properties[$Name]) { return [string]$node.$Name }
+            return ''
+        }
+        function Get-AaDeclPathList($Payload) {
+            $raw = Get-AaDeclChild $Payload 'external_changed_paths'
+            $list = New-Object System.Collections.Generic.List[string]
+            if ($null -eq $raw) { return $list }
+            if ($raw -is [string]) { [void]$list.Add($raw); return $list }
+            foreach ($item in @($raw)) {
+                if ($null -ne $item) { [void]$list.Add([string]$item) }
+            }
+            return $list
+        }
+        $emptyCanned = New-AaDeclCanned
+        $emptyCanned['external_changed_paths'] = @()
+        $script:AgentAdapterFixtureLocalValidation = @{ CannedAdapterResult = $emptyCanned }
+        $empty = Invoke-AgentAdapterCoreRequest -Request (New-StartReq -RepoRoot $main -JobId $jobId -Sha $sha -Extra $extExtra) -RepoRoot $main
+        $emptyOuter = Get-AaDeclOuter $empty
+        $emptyPayload = Get-AaDeclChild $emptyOuter 'result'
+        # A function return of an empty list becomes null. Read the field here.
+        $emptyRaw = $null
+        if ($emptyPayload -is [System.Collections.IDictionary] -and $emptyPayload.Contains('external_changed_paths')) {
+            $emptyRaw = $emptyPayload['external_changed_paths']
+        }
+        $emptyCount = 0
+        $emptyIsList = ($null -ne $emptyRaw) -and ($emptyRaw -is [System.Collections.IEnumerable]) -and -not ($emptyRaw -is [string])
+        if ($emptyIsList) { foreach ($one in $emptyRaw) { $emptyCount++ } }
+        $emptyTask = Get-AaDeclField $emptyOuter 'task_status'
+        $emptySummary = Get-AaDeclField $emptyPayload 'summary'
+        if ($emptyTask -eq 'SUCCEEDED' -and $emptySummary -eq 'fixture_v1 completed without vendor runtime' -and (Get-AaDeclHasKey $emptyPayload 'external_changed_paths') -and $emptyIsList -and $emptyCount -eq 0) {
+            Write-Val 'VAL_EXT_DECL_EMPTY_ACCEPTED=PASS'
+        }
+        else {
+            Write-Val ("VAL_EXT_DECL_EMPTY_ACCEPTED=FAIL task={0} summary={1} list={2} count={3}" -f $emptyTask, $emptySummary, $emptyIsList, $emptyCount)
+            $fail++
+        }
+
+        $script:AgentAdapterFixtureLocalValidation = @{ CannedAdapterResult = (New-AaDeclCanned) }
+        $stillMiss = Invoke-AgentAdapterCoreRequest -Request (New-StartReq -RepoRoot $main -JobId $jobId -Sha $sha -Extra $extExtra) -RepoRoot $main
+        $stillMissOuter = Get-AaDeclOuter $stillMiss
+        $stillMissPayload = Get-AaDeclChild $stillMissOuter 'result'
+        $stillMissTask = Get-AaDeclField $stillMissOuter 'task_status'
+        $stillMissSummary = Get-AaDeclField $stillMissPayload 'summary'
+        $stillMissDefect = Get-AaDeclDiagValue $stillMissPayload 'external_declared_changes_defect'
+        if ($stillMissTask -eq 'FAILED' -and $stillMissSummary -eq 'EXTERNAL_DECLARED_CHANGES_MISSING' -and $stillMissDefect -eq 'missing') {
+            Write-Val 'VAL_EXT_DECL_MISSING_STILL_MISSING=PASS'
+        }
+        else {
+            Write-Val ("VAL_EXT_DECL_MISSING_STILL_MISSING=FAIL task={0} summary={1} defect={2}" -f $stillMissTask, $stillMissSummary, $stillMissDefect)
+            $fail++
+        }
+
+        $nullCanned = New-AaDeclCanned
+        $nullCanned['external_changed_paths'] = $null
+        $script:AgentAdapterFixtureLocalValidation = @{ CannedAdapterResult = $nullCanned }
+        $nullDecl = Invoke-AgentAdapterCoreRequest -Request (New-StartReq -RepoRoot $main -JobId $jobId -Sha $sha -Extra $extExtra) -RepoRoot $main
+        $nullOuter = Get-AaDeclOuter $nullDecl
+        $nullPayload = Get-AaDeclChild $nullOuter 'result'
+        $nullTask = Get-AaDeclField $nullOuter 'task_status'
+        $nullSummary = Get-AaDeclField $nullPayload 'summary'
+        $nullDefect = Get-AaDeclDiagValue $nullPayload 'external_declared_changes_defect'
+        $nullShape = Get-AaDeclDiagValue $nullPayload 'external_changed_paths_shape'
+        if ($nullTask -eq 'FAILED' -and $nullSummary -eq 'EXTERNAL_DECLARED_CHANGES_MISSING' -and $nullDefect -eq 'invalid' -and $nullShape -eq 'null') {
+            Write-Val 'VAL_EXT_DECL_NULL_INVALID=PASS'
+        }
+        else {
+            Write-Val ("VAL_EXT_DECL_NULL_INVALID=FAIL task={0} summary={1} defect={2} shape={3}" -f $nullTask, $nullSummary, $nullDefect, $nullShape)
+            $fail++
+        }
+
+        $script:AgentAdapterFixtureLocalValidation = @{ CannedAdapterResult = (New-AaDeclCanned -External @('output/diagnostics/a.txt', 'output/diagnostics/b.txt') -IncludeExternal) }
+        $kept = Invoke-AgentAdapterCoreRequest -Request (New-StartReq -RepoRoot $main -JobId $jobId -Sha $sha -Extra $extExtra) -RepoRoot $main
+        $keptOuter = Get-AaDeclOuter $kept
+        $keptPayload = Get-AaDeclChild $keptOuter 'result'
+        $keptPaths = Get-AaDeclPathList $keptPayload
+        $keptTask = Get-AaDeclField $keptOuter 'task_status'
+        $keptSummary = Get-AaDeclField $keptPayload 'summary'
+        if ($keptTask -eq 'SUCCEEDED' -and $keptSummary -eq 'fixture_v1 completed without vendor runtime' -and $keptPaths.Count -eq 2 -and $keptPaths[0] -eq 'output/diagnostics/a.txt' -and $keptPaths[1] -eq 'output/diagnostics/b.txt') {
+            Write-Val 'VAL_EXT_DECL_NONEMPTY_PRESERVED=PASS'
+        }
+        else {
+            Write-Val ("VAL_EXT_DECL_NONEMPTY_PRESERVED=FAIL task={0} summary={1} paths={2}" -f $keptTask, $keptSummary, ($keptPaths -join ','))
+            $fail++
+        }
     }
     finally {
         $script:AgentAdapterFixtureLocalValidation = $prevDeclFx

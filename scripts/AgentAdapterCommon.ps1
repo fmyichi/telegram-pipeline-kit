@@ -111,6 +111,24 @@ function Initialize-AgentAdapterSpool([string]$RepoRoot) {
     }
 }
 
+function Test-AgentAdapterEmptyEnumerable($Value) {
+    if ($null -eq $Value) { return $false }
+    if ($Value -is [string]) { return $false }
+    if ($Value -isnot [System.Collections.IEnumerable]) { return $false }
+    foreach ($one in $Value) { return $false }
+    return $true
+}
+
+function Set-AgentAdapterConvertedField($Out, [string]$Key, $Original, $Converted) {
+    # DISPATCH-075: only an explicit empty external_changed_paths stays a list.
+    # Every other empty list still returns nothing and arrives as null.
+    if ($Key -eq 'external_changed_paths' -and $null -eq $Converted -and (Test-AgentAdapterEmptyEnumerable $Original)) {
+        $Out[$Key] = @()
+        return
+    }
+    $Out[$Key] = $Converted
+}
+
 function ConvertTo-AgentAdapterHashtable($Obj) {
     <#
       DISPATCH-021 unwrap rule: before the pscustomobject property walk, if
@@ -123,12 +141,16 @@ function ConvertTo-AgentAdapterHashtable($Obj) {
     if ($null -eq $Obj) { return $null }
     if ($Obj -is [hashtable]) {
         $out = @{}
-        foreach ($k in $Obj.Keys) { $out[[string]$k] = ConvertTo-AgentAdapterHashtable $Obj[$k] }
+        foreach ($k in $Obj.Keys) {
+            Set-AgentAdapterConvertedField $out ([string]$k) $Obj[$k] (ConvertTo-AgentAdapterHashtable $Obj[$k])
+        }
         return $out
     }
     if ($Obj -is [System.Collections.IDictionary]) {
         $out = @{}
-        foreach ($k in @($Obj.Keys)) { $out[[string]$k] = ConvertTo-AgentAdapterHashtable $Obj[$k] }
+        foreach ($k in @($Obj.Keys)) {
+            Set-AgentAdapterConvertedField $out ([string]$k) $Obj[$k] (ConvertTo-AgentAdapterHashtable $Obj[$k])
+        }
         return $out
     }
     # DISPATCH-021: unwrap PSObject-wrapped scalars (e.g. Where-Object ETS strings).
@@ -144,7 +166,7 @@ function ConvertTo-AgentAdapterHashtable($Obj) {
     if ($Obj -is [pscustomobject]) {
         $out = @{}
         foreach ($p in $Obj.PSObject.Properties) {
-            $out[[string]$p.Name] = ConvertTo-AgentAdapterHashtable $p.Value
+            Set-AgentAdapterConvertedField $out ([string]$p.Name) $p.Value (ConvertTo-AgentAdapterHashtable $p.Value)
         }
         return $out
     }
@@ -243,7 +265,7 @@ function Protect-AgentAdapterSecrets($Obj) {
                 $out[[string]$k] = '[REDACTED]'
             }
             else {
-                $out[[string]$k] = Protect-AgentAdapterSecrets $Obj[$k]
+                Set-AgentAdapterConvertedField $out ([string]$k) $Obj[$k] (Protect-AgentAdapterSecrets $Obj[$k])
             }
         }
         return $out

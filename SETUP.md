@@ -8,8 +8,9 @@ coding tool (Cursor is what this kit is built and
 tested with), and give the AI the whole of this
 file. The AI does most of the setup by itself. At a
 few points it will stop and hand you short steps
-that only you can do (Part 2, and one step inside
-Part 1 where your own GitHub account is needed).
+that only you can do (Part 2, and a few short
+questions inside Part 1 — for example where your
+own GitHub account is needed).
 Follow those, tell the AI you are done, and it will
 finish.
 
@@ -26,6 +27,13 @@ Two things before you start:
   (`cd ~/Documents`), and clone there. Cloning
   into a folder your account cannot write to
   fails with "Permission denied".
+
+One more thing, so it does not surprise you later:
+while the AI works through Part 1, Cursor may show
+a **Run** button for a command the AI wants to run.
+That is an expected part of the setup — press Run.
+There is nothing to judge; every Run button that
+appears during Part 1 belongs to the setup.
 
 When setup completes, the AI shows you a passphrase.
 You then approve one test job on Telegram (by
@@ -92,6 +100,29 @@ do not change the user-scope policy on the owner's
 behalf (the owner sets their own in Part 2,
 step 2.4, for the agent CLI).
 
+**How to work with the owner during this setup:**
+
+- **One owner action at a time.** When you need
+  something from the owner, present exactly ONE
+  action, wait for it to be done, and only then
+  present the next one. Never ask for two things
+  in one stop.
+- **Report one step at a time.** After each step,
+  tell the owner plainly what was done and the
+  single next thing that will happen (or the
+  single action you need from them). Never
+  announce a bundle of upcoming steps.
+- **Give information only when it is needed.**
+  Do not cite step numbers or later steps to the
+  owner, and do not hand over anything "for
+  later". Give each thing at the moment it is
+  used.
+- **Run buttons are part of the setup.** If
+  Cursor shows the owner a Run button for one of
+  your commands, that is expected: the owner has
+  been told in advance to press Run, so do not
+  stop to ask whether they may.
+
 Do these steps in order.
 
 1. In the clone, set the git config value
@@ -100,8 +131,12 @@ Do these steps in order.
    clone or globally): steps 10 and 12 ask git
    to commit, and git refuses without an
    identity. If they are missing, ask the owner
-   what name and email to use and set them for
-   this clone.
+   for the values one at a time, naming each
+   exactly:
+   first `user.name` (their GitHub user name),
+   then `user.email` (the email attached to
+   their commits; GitHub's noreply address is
+   fine). Set what they give you, for this clone.
 
 2. Make the clone the owner's own repository.
    Run `git remote -v` in the clone. If `origin`
@@ -159,10 +194,11 @@ Do these steps in order.
    here.
 
 5. Create the switch home. The Pipeline Switch
-   (the small window the owner starts and stops
-   the dispatcher from) lives in its own folder,
-   separate from the clone, and keeps the
-   installation registry there. Create the folder
+   (the start/stop switch for the always-running
+   reception program that accepts the owner's
+   jobs from their phone) lives in its own
+   folder, separate from the clone, and keeps
+   the installation registry there. Create the folder
    `PipelineSwitch` in the owner's Documents
    folder, and copy these files from the clone's
    `scripts\` folder into it, unchanged:
@@ -252,11 +288,15 @@ Do these steps in order.
    done, then continue.
 
 11. Now stop and hand the owner Part 2 of this
-   document, step by step, together with the exact
-   command that opens the Pipeline Switch on this PC
-   (the owner needs it in Part 2, step 2.6):
+   document, one step at a time, together with
+   the exact command that opens the Pipeline
+   Switch on this PC:
    `"<switch home path>\Start-PipelineSwitch.cmd"`
-   with the switch home path from step 5.
+   with the switch home path from step 5, shown
+   in its own code block so the owner can copy
+   it. Hand each thing over at the moment the
+   owner needs it; do not describe later steps
+   in advance.
    Do not continue until the owner says the Part 2
    steps are done. No approval can arrive yet: the
    smoke-test paper is placed only in step 12,
@@ -276,29 +316,52 @@ Do these steps in order.
    If GitHub asks the owner to sign in in the browser
    during this push, the owner signs in themselves;
    wait for them to say they are done, then continue.
+   After the push, tell the owner this: a red
+   Telegram notice, "Blocked — DISPATCH-SYNC-FF
+   [DIVERGED]", may arrive shortly. It is
+   expected and settles by itself. What differs
+   is the newest save: the paper exists on this
+   PC first and reaches GitHub only when the
+   push finishes, so for a short while the PC's
+   copy is one step ahead. The receiver's copy
+   only ever moves straight forward to match
+   GitHub; a copy that is ahead does not fit
+   that rule, so instead of guessing it stops
+   and reports. When the push lands, the copies
+   match and the check resumes by itself.
+   Nothing is broken and nothing is needed from
+   the owner. The signal that matters is the
+   approval offer that follows.
 
 13. Final report to the owner:
     - the installation id from step 3
     - the clone path and the workspace folder path
     - the list of registration files you created
     - the passphrase from step 8, shown again
-    - the Pipeline Switch command from step 11, repeated
-      here for reference (it was already handed over
-      with Part 2)
-    Then tell the owner: the dispatcher is running
-    from Part 2, step 2.6, and the paper was placed
-    in step 12. When the approval for
-    JOB-SMOKE-001 arrives on Telegram, press its
-    **"Execute this Job"** button, and compare
-    the passphrase in the report with the one
-    above. A match means setup is complete.
+    - the Pipeline Switch command from step 11,
+      in its own code block
+    Then tell the owner: the dispatcher is
+    running, and the paper has been placed. When
+    the approval for JOB-SMOKE-001 arrives on
+    Telegram, press its **"Execute this Job"**
+    button. A "Job started" notice then appears:
+    that is the sign that the reception program
+    accepted the job and has begun running it.
+    When the report comes back, compare the
+    passphrase in it with the one above. A match
+    means setup is complete.
 
 ---
 
 ## Part 2 — For the human: the steps only you can do
 
-Your AI will tell you when to start these. Nothing
-here is pasted into an AI chat.
+Your AI will hand you these one at a time. Nothing
+here is pasted into an AI chat, with one exception:
+in step 2.2 you copy a browser page's text and give
+it to your AI. That text holds no secret — your
+token is only in the page's address, never in its
+text. Each step ends with how you can tell it is
+done.
 
 ### 2.1 Create your Telegram bot
 
@@ -309,42 +372,84 @@ here is pasted into an AI chat.
    `123456789:AA...`). Keep it private. Never paste
    it into any AI chat.
 
+You are done when BotFather's reply shows the
+token.
+
 ### 2.2 Find your chat id
 
-1. Open a chat with your new bot and send `/start`
-   (any one message is enough).
-2. In a browser, open
-   `https://api.telegram.org/bot<TOKEN>/getUpdates`
-   with `<TOKEN>` replaced by your token.
-   That address itself contains your token. Do not
-   share the page or a screenshot of it. If the
-   token ever leaks, open BotFather, use `/revoke`
-   for your bot to issue a new one, and repeat
-   step 2.3 with the new token.
-3. In the JSON, find `"chat":{"id": 123456789}`.
-   That number is your chat id.
+Your chat id is the number that tells the kit
+which Telegram chat is yours, so that approvals
+are accepted only from you. You find it on a
+browser page that shows what your bot has
+received. You do not read that page yourself:
+you copy its whole text and give it to your AI,
+and the AI finds the number in it.
+
+1. Open the link to your new bot in BotFather's
+   reply message. That starts a new chat with
+   your bot. Press **Start Bot** — that sends
+   `/start` automatically.
+2. In that same chat, also type an ordinary
+   message (for example `test`) and send it.
+3. In a browser, open this address, with
+   `<TOKEN>` replaced by your token:
+
+   ```
+   https://api.telegram.org/bot<TOKEN>/getUpdates
+   ```
+
+   The address itself contains your token. Never
+   share the address, and never send a screenshot
+   that shows it. If the token ever leaks, open
+   BotFather, use `/revoke` for your bot to issue
+   a new one, and use the new token from then on;
+   your AI will point you to the one line to run
+   again.
+4. Copy the **full text** the page shows, and
+   give that whole text to your AI. The text is
+   safe to hand over: it does not contain your
+   token (the token is only in the address).
+   Your AI finds your chat id in the text and
+   tells you.
    If the page instead shows `"result":[]`, the
-   bot has not received your message yet: open the
-   chat with your new bot itself (not BotFather),
-   press **START** there (or send `/start`), then
-   reload the getUpdates page.
+   bot has not received your messages yet: go
+   back to the chat with your new bot, press
+   **Start Bot** and send the `test` message,
+   then reload the page and copy its text again.
+
+You are done when your AI tells you it found your
+chat id.
 
 ### 2.3 Store the two values on your PC
 
-Open PowerShell and run these two lines with your
-own values. **Paste and run them one line at a
-time** (pasting both at once can trigger a
-multi-line paste warning in Windows Terminal),
-and replace the placeholder values with your own
-before running each line:
+Open PowerShell. You will run two lines, but not
+together: this step has two halves, and you do
+them one at a time.
+
+First, the token. Replace `your token` with the
+token from step 2.1, then paste and run this one
+line:
 
 ```
 [Environment]::SetEnvironmentVariable('TELEGRAM_BOT_TOKEN', 'your token', 'User')
+```
+
+That half is done when the line runs without an
+error message.
+
+Next, the chat id. Replace `your chat id` with
+the number your AI found in step 2.2, then paste
+and run this one line:
+
+```
 [Environment]::SetEnvironmentVariable('TELEGRAM_CHAT_ID', 'your chat id', 'User')
 ```
 
-Close and reopen PowerShell afterwards so the
-values take effect.
+Then close and reopen PowerShell so the values
+take effect.
+
+You are done when both lines ran without an error
+message and PowerShell has been reopened.
 
 ### 2.4 Sign in to the Cursor agent CLI
 
@@ -360,6 +465,25 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 (This sets the policy for your user account only,
 on your own PC.)
 
+Next, check whether the CLI is installed. Run:
+
+```
+agent --version
+```
+
+> **If PowerShell says `agent` is not recognized,
+> that is expected on a fresh PC. It is not a
+> failure** — the CLI is simply not installed yet.
+> Install it by running this line in PowerShell:
+>
+> ```
+> irm 'https://cursor.com/install?win32=true' | iex
+> ```
+>
+> Then close and reopen PowerShell, run
+> `agent --version` again to check, and continue
+> below.
+
 Then sign in:
 
 ```
@@ -369,16 +493,8 @@ agent login
 and follow the sign-in prompts (a browser window
 opens for the Cursor sign-in).
 
-If PowerShell says `agent` is not recognized, the
-CLI is not installed yet. Install it first, in
-PowerShell:
-
-```
-irm 'https://cursor.com/install?win32=true' | iex
-```
-
-Then close and reopen PowerShell, check with
-`agent --version`, and run `agent login` again.
+You are done when PowerShell shows
+"✔ Logged in as ..." — then this step is complete.
 
 ### 2.5 Create the trust record for the clone folder
 
@@ -401,8 +517,11 @@ running the agent CLI once inside the folder:
    agent "hello"
    ```
 
-   It answers briefly and exits. The trust record
-   now exists.
+4. A prompt appears, asking whether you trust
+   this workspace. Press the **`a`** key to
+   select "Trust this workspace".
+5. The agent answers briefly. When its reply has
+   finished, close PowerShell.
 
 Opening the folder in Cursor and changing the
 "Workspace Trust" setting does **not** create
@@ -412,27 +531,57 @@ separately asks whether you trust the workspace
 when you open the folder, choose to trust it as
 well.)
 
+You are done when you pressed `a`, the agent's
+reply finished, and PowerShell is closed.
+
 ### 2.6 Start the dispatcher
 
-1. Open the Pipeline Switch with the command your
-   AI gave you when it handed you this Part 2 (it
-   runs `Start-PipelineSwitch.cmd` from the switch
-   home folder your AI created during setup). It
-   is the same command repeated in the AI's final
-   report afterwards.
+The Pipeline Switch is the start/stop switch for
+the always-running reception program that accepts
+your jobs from your phone.
+
+1. Run the command below. Your AI gave you this
+   exact command together with this Part 2 (the
+   path is the switch home folder on your PC):
+
+   ```
+   "<switch home path>\Start-PipelineSwitch.cmd"
+   ```
+
 2. Press **Start**.
 3. If a "NOOP_SHUTDOWN_SET" dialog appears, tick
    "I understand the shutdown flag is set. Start
    anyway." and press **Start** again.
+4. The window may then say "The facts disagree".
+   That is expected in this setup and is not an
+   error — it has completed correctly.
 
-Then tell your AI that Part 2 is done. Your AI
-now places the test job paper; the approval
-arrives on Telegram after that. You already have
-the passphrase (your AI showed it during setup).
+You are done when the Switch shows the dispatcher
+started. Then tell your AI that Part 2 is done.
+
+Right after that, a red Telegram notice may
+arrive: "Blocked — DISPATCH-SYNC-FF [DIVERGED]".
+Do not worry about it. What differs is the
+newest save: when your AI places the test job
+paper, it exists on your PC first and reaches
+GitHub only when the sending (the push)
+finishes, so for a short while your PC's copy is
+one step ahead. The receiver's copy only ever
+moves straight forward to match GitHub; a copy
+that is ahead does not fit that rule, so instead
+of guessing it stops and reports. When the
+sending lands, the copies match and it settles
+by itself. Nothing is broken, and nothing is
+needed from you. The signal that matters is the
+approval offer that follows.
+
 When the approval arrives, press its
-**"Execute this Job"** button, and afterwards
-compare the passphrase in the report with the
-one your AI showed you.
+**"Execute this Job"** button. A "Job started"
+notice then appears on Telegram: that is the
+sign that the reception program accepted the job
+and has begun running it. Afterwards, compare
+the passphrase in the report with the one your AI
+showed you during setup.
 
 ---
 
@@ -507,6 +656,19 @@ stating the passphrase string verbatim.
   still arrive and are offered for approval. The
   sentence is expected in this kit's setup and is
   not an error.
+- **A red "Blocked — DISPATCH-SYNC-FF [DIVERGED]"
+  notice arrives right after the test job paper
+  is placed.** What differs is the newest save:
+  the paper exists on the PC first and reaches
+  GitHub only when the push finishes, so the PC's
+  copy is briefly one step ahead. The receiver's
+  copy only ever moves straight forward to match
+  GitHub, so instead of guessing it stops and
+  reports. When the push lands, the copies match
+  and the next check resumes by itself. Nothing
+  is broken and nothing is needed from you; the
+  approval offer that follows is the signal that
+  matters.
 
 ---
 
@@ -521,6 +683,14 @@ stating the passphrase string verbatim.
   dispatcher recorded it as pre-existing and will
   never offer it. Ask your AI to place the paper
   again under a new job id (JOB-SMOKE-002).
+- **The smoke test job fails.** Do not approve
+  further jobs. Tell your AI the exact failure
+  text from the Telegram notice. Your AI can read
+  the job's report and result record inside the
+  repository and tell you what the record shows;
+  a failed first job is a setup problem to
+  diagnose from that record, not something to
+  retry blindly.
 - **The job fails with an agent sign-in error.**
   Repeat 2.4.
 - **Start is refused and the Switch or the
@@ -528,8 +698,9 @@ stating the passphrase string verbatim.
   WORKSPACE_NOT_TRUSTED).** Repeat 2.5 exactly as
   written there: in PowerShell, `cd` into the
   exact clone folder your AI set up and run
-  `agent "hello"` once. (Opening the folder in
-  Cursor does not create the record.) Then start
+  `agent "hello"` once, pressing `a` at the
+  trust prompt. (Opening the folder in Cursor
+  does not create the record.) Then start
   again (2.6).
 - **The dispatcher refuses with
   REPO_IDENTITY_MISMATCH.** The repository named
