@@ -3,7 +3,7 @@
 Give your AI coding agent jobs from your phone, and
 approve them on Telegram before anything runs.
 
-**New here?** Follow the illustrated quickstart (in Japanese):
+**New here?** Follow the illustrated quickstart:
 https://front-mission.net/quickstart/
 
 You write a short job paper (a Markdown file in this
