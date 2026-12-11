@@ -81,8 +81,8 @@ When both are set (selected mode):
 - `CurrentJobSha256` override and `InjectCallbackJson` are rejected
 - Canonical live inbox SHA must match the expected hash before approval processing; the expected value is never used as a substitute for the measured live hash
 - The entire getUpdates batch is validated (update_id order/range, callback shape, token→trusted Job binding) **before** any approval-state mutation, offset advance, `answerCallbackQuery`, or message edit
-- Any other Job’s callback, unknown/invalid token, or malformed/non-callback update in the batch blocks the **whole** batch: no state/token updates, no offset advance, no Telegram side effects, no ack that would drop unprocessed updates
-- Mixed batches therefore can stall progress until the queue is clean; availability must not weaken this protection
+- Any other Job's callback, an unknown/invalid token, or a malformed callback in the batch blocks the **whole** batch: no state/token updates, no offset advance, no Telegram side effects, no ack that would drop unprocessed updates
+- An update that is not a callback at all (for example an ordinary message such as `/start`) does not block the batch: it is classified as skipped only after it passes the update_id checks, it receives no `answerCallbackQuery`, and on batch success the saved offset advances past it. Skipping applies only to non-callback updates; the callback protections above are unchanged, and availability must not weaken them
 - After scope passes, existing `Process-ApprovalDecision` identity / token / one-time / expiry / live-hash checks still apply unchanged
 
 Omitting both scope parameters leaves legacy receive behavior unchanged.

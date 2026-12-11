@@ -313,9 +313,10 @@ function Test-SelectedApprovalReceiveBatch {
     )
     $list = @($Updates)
     if ($list.Count -eq 0) {
-        return [pscustomobject]@{ Ok = $true; Reason = ''; Items = @() }
+        return [pscustomobject]@{ Ok = $true; Reason = ''; Items = @(); SkippedNonCallback = 0 }
     }
     $items = New-Object System.Collections.Generic.List[object]
+    $skippedNonCallback = 0
     $prevUid = [int64]($SavedOffset - 1)
     for ($i = 0; $i -lt $list.Count; $i++) {
         $u = $list[$i]
@@ -335,7 +336,8 @@ function Test-SelectedApprovalReceiveBatch {
         $prevUid = $uid
         $cqProp = $u.PSObject.Properties['callback_query']
         if ($null -eq $cqProp -or $null -eq $cqProp.Value) {
-            return [pscustomobject]@{ Ok = $false; Reason = 'BATCH_NON_CALLBACK'; Items = @() }
+            $skippedNonCallback++
+            continue
         }
         $parsed = Parse-CallbackData -Data ([string]$cqProp.Value.data)
         if (-not $parsed.Ok) {
@@ -358,7 +360,7 @@ function Test-SelectedApprovalReceiveBatch {
                 Token    = $parsed.Token
             })
     }
-    return [pscustomobject]@{ Ok = $true; Reason = ''; Items = @($items.ToArray()) }
+    return [pscustomobject]@{ Ok = $true; Reason = ''; Items = @($items.ToArray()); SkippedNonCallback = $skippedNonCallback }
 }
 
 function Invoke-SelectedApprovalReceiveBatch {
@@ -434,13 +436,14 @@ function Invoke-SelectedApprovalReceiveBatch {
     }
     Save-ApprovalState -Path $StatePath -State $work
     return [pscustomobject]@{
-        Ok       = $true
-        Reason   = ''
-        ApiCalls = $apiCalls
-        Offset   = [int64]$work.telegram_offset
-        Saved    = $true
-        State    = $work
-        Before   = $beforeSnap
+        Ok                  = $true
+        Reason              = ''
+        ApiCalls            = $apiCalls
+        Offset              = [int64]$work.telegram_offset
+        Saved               = $true
+        State               = $work
+        Before              = $beforeSnap
+        SkippedNonCallback  = [int]$batch2.SkippedNonCallback
     }
 }
 
@@ -1220,8 +1223,38 @@ other-job-validation
 
     $stNonCb = New-ScopedPendingState -JobId $selJob -Token $selTok -JobSha $selSha -Offset 90
     $nonCb = @([pscustomobject]@{ update_id = 90; message = [pscustomobject]@{ text = 'hi' } })
-    $fail += Assert-MixedBatchBlocked -Label 'VAL_SCOPE_NON_CALLBACK' -State $stNonCb `
-        -Updates $nonCb -Reason 'BATCH_NON_CALLBACK'
+    Reset-ScopedStateFile
+    Save-ApprovalState -Path $scopeStatePath -State $stNonCb
+    $applyNonCb = Invoke-SelectedApprovalReceiveBatch -State $stNonCb -StatePath $scopeStatePath `
+        -RepoRoot $Repo -SelectedJobId $selJob -ExpectedHash $selSha -Updates $nonCb `
+        -ExpectedChatId '111' -AllowedUserId '' -Token 'dummy' -DoAnswer:$false -ResolveLiveSha $resolveLive
+    $afterNonCb = Read-ApprovalState -Path $scopeStatePath
+    $nonCbStatus = [string](Get-JobProperty $afterNonCb.jobs[$selJob] 'status')
+    if (-not $applyNonCb.Ok -or -not $applyNonCb.Saved -or [int]$applyNonCb.SkippedNonCallback -ne 1 `
+            -or $applyNonCb.ApiCalls -ne 0 -or $nonCbStatus -ne 'PENDING_APPROVAL' `
+            -or [int64]$afterNonCb.telegram_offset -ne 91) {
+        Write-ApprLine 'VAL_SCOPE_NON_CALLBACK=FAIL'; $fail++
+    }
+    else { Write-ApprLine 'VAL_SCOPE_NON_CALLBACK=PASS' }
+
+    $stMsgThen = New-ScopedPendingState -JobId $selJob -Token $selTok -JobSha $selSha -Offset 200
+    $msgThen = @(
+        [pscustomobject]@{ update_id = 200; message = [pscustomobject]@{ text = 'hello' } },
+        (New-CallbackUpdateObject -UpdateId 201 -Data ('a:' + $selTok) -CallbackId 'msgthen')
+    )
+    Reset-ScopedStateFile
+    Save-ApprovalState -Path $scopeStatePath -State $stMsgThen
+    $applyMsgThen = Invoke-SelectedApprovalReceiveBatch -State $stMsgThen -StatePath $scopeStatePath `
+        -RepoRoot $Repo -SelectedJobId $selJob -ExpectedHash $selSha -Updates $msgThen `
+        -ExpectedChatId '111' -AllowedUserId '' -Token 'dummy' -DoAnswer:$false -ResolveLiveSha $resolveLive
+    $afterMsgThen = Read-ApprovalState -Path $scopeStatePath
+    $msgThenStatus = [string](Get-JobProperty $afterMsgThen.jobs[$selJob] 'status')
+    if (-not $applyMsgThen.Ok -or -not $applyMsgThen.Saved -or [int]$applyMsgThen.SkippedNonCallback -ne 1 `
+            -or $applyMsgThen.ApiCalls -ne 0 -or $msgThenStatus -ne 'APPROVED' `
+            -or [int64]$afterMsgThen.telegram_offset -ne 202) {
+        Write-ApprLine 'VAL_SCOPE_MESSAGE_THEN_APPROVE=FAIL'; $fail++
+    }
+    else { Write-ApprLine 'VAL_SCOPE_MESSAGE_THEN_APPROVE=PASS' }
 
     # Existing identity / expiry / replay gates still apply after scope pass.
     $stId = New-ScopedPendingState -JobId $selJob -Token $selTok -JobSha $selSha -Offset 100
@@ -1717,11 +1750,13 @@ try {
             if (-not $apply.Ok) {
                 Write-ApprLine 'APPROVAL_RECV_RESULT=BLOCKED'
                 Write-ApprLine ("REASON={0}" -f $apply.Reason)
+                Write-ApprLine 'APPROVAL_RECV_SKIPPED_NON_CALLBACK=0'
                 Write-ApprLine 'SELECTED_BATCH_NOTE=mixed_or_invalid_batch_stops_without_offset_or_state_mutation'
                 exit 3
             }
             $state = Read-ApprovalState -Path $statePath
             Write-ApprLine ("UPDATES_PROCESSED={0}" -f @($resp.result).Count)
+            Write-ApprLine ("APPROVAL_RECV_SKIPPED_NON_CALLBACK={0}" -f [int]$apply.SkippedNonCallback)
             Write-ApprLine 'APPROVAL_RECV_RESULT=OK'
         }
         else {

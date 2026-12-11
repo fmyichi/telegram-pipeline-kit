@@ -3602,6 +3602,143 @@ allow_paths:
     Remove-Item Env:RESIDENT_DISPATCH_LIFECYCLE_NOTIFY_DRY_RUN -ErrorAction SilentlyContinue
     $script:GitHubResidentDispatchLifecycleNotifyDryRun = $false
 
+    # DISPATCH-072: still-running heartbeat due decision. Pure function of
+    # (execution start, last heartbeat attempt, now, job state).
+    $hbNow = [datetime]::Parse('2026-12-10T12:00:00.0000000Z', $null, [Globalization.DateTimeStyles]::AdjustToUniversal)
+    $start29 = $hbNow.AddMinutes(-29).ToString('o')
+    $start30 = $hbNow.AddMinutes(-30).ToString('o')
+    $startLong = $hbNow.AddMinutes(-90).ToString('o')
+    $last29 = $hbNow.AddMinutes(-29).ToString('o')
+
+    $dueA = Test-GitHubResidentDispatchStillRunningHeartbeatDue -ExecutionStartedAt $start29 `
+        -LastHeartbeatAttemptAt '' -NowUtc $hbNow -JobState 'executing'
+    if (-not [bool]$dueA.Due) {
+        Write-Val 'VAL_STILL_RUNNING_NOT_DUE_29=PASS'
+    }
+    else {
+        Write-Val 'VAL_STILL_RUNNING_NOT_DUE_29=FAIL'
+        $fail++
+    }
+
+    $dueB = Test-GitHubResidentDispatchStillRunningHeartbeatDue -ExecutionStartedAt $start30 `
+        -LastHeartbeatAttemptAt '' -NowUtc $hbNow -JobState 'executing'
+    if ([bool]$dueB.Due -and [string]$dueB.ElapsedText -eq '30m') {
+        Write-Val 'VAL_STILL_RUNNING_DUE_30=PASS'
+    }
+    else {
+        Write-Val ("VAL_STILL_RUNNING_DUE_30=FAIL due={0} elapsed={1}" -f [bool]$dueB.Due, [string]$dueB.ElapsedText)
+        $fail++
+    }
+
+    $dueC = Test-GitHubResidentDispatchStillRunningHeartbeatDue -ExecutionStartedAt $startLong `
+        -LastHeartbeatAttemptAt $last29 -NowUtc $hbNow -JobState 'executing'
+    if (-not [bool]$dueC.Due) {
+        Write-Val 'VAL_STILL_RUNNING_HEARTBEAT_29=PASS'
+    }
+    else {
+        Write-Val 'VAL_STILL_RUNNING_HEARTBEAT_29=FAIL'
+        $fail++
+    }
+
+    $dueTerm = Test-GitHubResidentDispatchStillRunningHeartbeatDue -ExecutionStartedAt $start30 `
+        -LastHeartbeatAttemptAt '' -NowUtc $hbNow -JobState 'terminal'
+    $dueQueued = Test-GitHubResidentDispatchStillRunningHeartbeatDue -ExecutionStartedAt $start30 `
+        -LastHeartbeatAttemptAt '' -NowUtc $hbNow -JobState 'queued'
+    if (-not [bool]$dueTerm.Due -and -not [bool]$dueQueued.Due) {
+        Write-Val 'VAL_STILL_RUNNING_TERMINAL_NOT_DUE=PASS'
+    }
+    else {
+        Write-Val 'VAL_STILL_RUNNING_TERMINAL_NOT_DUE=FAIL'
+        $fail++
+    }
+
+    $hbDir = Join-Path $tmpRoot 'still-running-reread'
+    $prevStateDir = [string]$script:GitHubResidentDispatchStateDirOverride
+    $script:GitHubResidentDispatchStateDirOverride = $hbDir
+    $shaE = ('e' * 64)
+    $qE = [pscustomobject]@{
+        schema_version = 1
+        items          = @([pscustomobject]@{
+                job_id                             = 'job-still-running-e'
+                content_sha256                     = $shaE
+                status                             = 'selected'
+                execution_attempt_started_at       = $start30
+                still_running_heartbeat_attempt_at = ''
+            })
+    }
+    Save-GitHubResidentDispatchQueue -RepoRoot $tmpRoot -Queue $qE
+    $qBack = Read-GitHubResidentDispatchQueue -RepoRoot $tmpRoot
+    $itemE = Find-GitHubResidentDispatchQueueItem -Queue $qBack -JobId 'job-still-running-e' -ContentSha256 $shaE
+    $startedE = [string](Get-GitHubResidentDispatchProp $itemE 'execution_attempt_started_at' '')
+    $lastE = [string](Get-GitHubResidentDispatchProp $itemE 'still_running_heartbeat_attempt_at' '')
+    $dueE = Test-GitHubResidentDispatchStillRunningHeartbeatDue -ExecutionStartedAt $startedE `
+        -LastHeartbeatAttemptAt $lastE -NowUtc $hbNow -JobState 'executing'
+    $dueDirect = Test-GitHubResidentDispatchStillRunningHeartbeatDue -ExecutionStartedAt $start30 `
+        -LastHeartbeatAttemptAt '' -NowUtc $hbNow -JobState 'executing'
+    if ([bool]$dueE.Due -and [bool]$dueDirect.Due -and [string]$dueE.Reason -eq [string]$dueDirect.Reason) {
+        Write-Val 'VAL_STILL_RUNNING_RESTART_REREAD=PASS'
+    }
+    else {
+        Write-Val ("VAL_STILL_RUNNING_RESTART_REREAD=FAIL due={0} direct={1} reason={2}" -f [bool]$dueE.Due, [bool]$dueDirect.Due, [string]$dueE.Reason)
+        $fail++
+    }
+    $script:GitHubResidentDispatchStateDirOverride = $prevStateDir
+
+    # DISPATCH-073 (f)(g): a stale selection snapshot must not discard the ack clock,
+    # and the preserved start is due at 30 minutes while the job is executing.
+    $hbDirF = Join-Path $tmpRoot 'still-running-selection-save'
+    $prevStateDirF = [string]$script:GitHubResidentDispatchStateDirOverride
+    $script:GitHubResidentDispatchStateDirOverride = $hbDirF
+    $shaF = ('f' * 64)
+    $jobF = 'job-still-running-f'
+    $ackedAtF = '2026-12-10T11:30:00.0000000Z'
+    $staleF = [pscustomobject]@{
+        schema_version = 1
+        items          = @([pscustomobject]@{
+                job_id         = $jobF
+                content_sha256 = $shaF
+                status         = 'queued'
+            })
+    }
+    Save-GitHubResidentDispatchQueue -RepoRoot $tmpRoot -Queue $staleF
+    $qAckF = Update-GitHubResidentDispatchQueueItemFields -Queue (Read-GitHubResidentDispatchQueue -RepoRoot $tmpRoot) `
+        -JobId $jobF -ContentSha256 $shaF -Set @{
+        exec_gate_ack                      = 'APPROVED_ACKED'
+        exec_gate_status                   = 'EXECUTION_APPROVED'
+        exec_gate_acked_at                 = $ackedAtF
+        execution_attempt_started_at       = $ackedAtF
+        still_running_heartbeat_attempt_at = ''
+    }
+    Save-GitHubResidentDispatchQueue -RepoRoot $tmpRoot -Queue $qAckF
+    [void](Save-GitHubResidentDispatchSelectedQueueStatus -RepoRoot $tmpRoot -JobId $jobF -ContentSha256 $shaF)
+    $itemF = Find-GitHubResidentDispatchQueueItem -Queue (Read-GitHubResidentDispatchQueue -RepoRoot $tmpRoot) `
+        -JobId $jobF -ContentSha256 $shaF
+    $startedF = [string](Get-GitHubResidentDispatchProp $itemF 'execution_attempt_started_at' '')
+    $lastF = [string](Get-GitHubResidentDispatchProp $itemF 'still_running_heartbeat_attempt_at' '')
+    $ackF = [string](Get-GitHubResidentDispatchProp $itemF 'exec_gate_ack' '')
+    $ackStatusF = [string](Get-GitHubResidentDispatchProp $itemF 'exec_gate_status' '')
+    $ackAtF = [string](Get-GitHubResidentDispatchProp $itemF 'exec_gate_acked_at' '')
+    $statusF = [string](Get-GitHubResidentDispatchProp $itemF 'status' '')
+    if ($startedF -eq $ackedAtF -and $lastF -eq '' -and $statusF -eq 'selected' `
+            -and $ackF -eq 'APPROVED_ACKED' -and $ackStatusF -eq 'EXECUTION_APPROVED' -and $ackAtF -eq $ackedAtF) {
+        Write-Val 'VAL_STILL_RUNNING_SELECTION_SAVE_KEEPS_CLOCK=PASS'
+    }
+    else {
+        Write-Val ("VAL_STILL_RUNNING_SELECTION_SAVE_KEEPS_CLOCK=FAIL started={0} last={1} status={2} ack={3}" -f $startedF, $lastF, $statusF, $ackF)
+        $fail++
+    }
+    $nowF = [datetime]::Parse($ackedAtF, $null, [Globalization.DateTimeStyles]::AdjustToUniversal).AddMinutes(30)
+    $dueF = Test-GitHubResidentDispatchStillRunningHeartbeatDue -ExecutionStartedAt $startedF `
+        -LastHeartbeatAttemptAt $lastF -NowUtc $nowF -JobState 'executing'
+    if ([bool]$dueF.Due -and [string]$dueF.Reason -eq 'DUE') {
+        Write-Val 'VAL_STILL_RUNNING_PRESERVED_START_DUE_30=PASS'
+    }
+    else {
+        Write-Val ("VAL_STILL_RUNNING_PRESERVED_START_DUE_30=FAIL due={0} reason={1}" -f [bool]$dueF.Due, [string]$dueF.Reason)
+        $fail++
+    }
+    $script:GitHubResidentDispatchStateDirOverride = $prevStateDirF
+
     Remove-Item Env:RESIDENT_DISPATCH_TRUST_OVERRIDE -ErrorAction SilentlyContinue
     Remove-Item Env:PIPELINE_REPO_BINDING_PATH -ErrorAction SilentlyContinue
     Clear-PipelineRepoBindingCache

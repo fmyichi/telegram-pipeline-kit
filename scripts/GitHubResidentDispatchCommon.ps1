@@ -54,6 +54,8 @@ $script:GitHubResidentDispatchMaterializeForceWriteFail = $false
 $script:GitHubResidentDispatchScriptDir = $PSScriptRoot
 $script:GitHubResidentDispatchExecGateNotifyInvoker = $null
 $script:GitHubResidentDispatchExecGateReceiveInvoker = $null
+# Last EXECUTION_GATE_RECEIVE (ok, reason) per job+hash for this process. Not persisted.
+$script:GitHubResidentDispatchExecGateReceiveLog = @{}
 $script:GitHubResidentDispatchExecGateNotifyDryRun = $false
 $script:GitHubResidentDispatchExecGateReceiveDisabled = $false
 # Isolation fixtures only: skip Telegram notify/receive and allow launch without a gate row.
@@ -1845,6 +1847,9 @@ function Start-GitHubResidentDispatchSelectedHost {
         $h2['reason'] = 'CHILD_ADOPTED_AFTER_INTENT'
         Save-GitHubResidentDispatchState -RepoRoot $RepoRoot -State $h2
         Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message ("CHILD_HOST_ADOPT job={0} pid={1}" -f $JobId, $existing.Pid)
+        try {
+            Set-GitHubResidentDispatchExecutionAttemptStartIfEmpty -RepoRoot $RepoRoot -JobId $JobId -ContentSha256 $hash
+        } catch { }
         return [pscustomobject]@{
             Ok = $true; Reason = 'ADOPTED'; Pid = [int]$existing.Pid
             ArgsFingerprint = $argsFp; HostScript = $hostPs1; Exe = $exePath
@@ -1896,6 +1901,9 @@ function Start-GitHubResidentDispatchSelectedHost {
     $h3['reason'] = 'CHILD_HOST_STARTED'
     Save-GitHubResidentDispatchState -RepoRoot $RepoRoot -State $h3
     Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message ("CHILD_HOST_START job={0} pid={1} hash={2}" -f $JobId, $p.Id, $hash)
+    try {
+        Set-GitHubResidentDispatchExecutionAttemptStartIfEmpty -RepoRoot $RepoRoot -JobId $JobId -ContentSha256 $hash
+    } catch { }
     return [pscustomobject]@{
         Ok = $true; Reason = 'STARTED'; Pid = [int]$p.Id
         StdoutLog = $outLog; StderrLog = $errLog
@@ -2141,11 +2149,13 @@ function Observe-GitHubResidentDispatchSelected {
         }
         $queue = Read-GitHubResidentDispatchQueue -RepoRoot $RepoRoot
         $queue = Update-GitHubResidentDispatchQueueItemFields -Queue $queue -JobId $jobId -ContentSha256 $hash -Set @{
-            status             = 'parked'
-            observed_lifecycle = $life
-            parked_at          = (Get-GitHubResidentDispatchUtcNow).ToString('o')
-            request_id         = $rid
-            attempt_id         = $aid
+            status                             = 'parked'
+            observed_lifecycle                 = $life
+            parked_at                          = (Get-GitHubResidentDispatchUtcNow).ToString('o')
+            request_id                         = $rid
+            attempt_id                         = $aid
+            execution_attempt_started_at       = ''
+            still_running_heartbeat_attempt_at = ''
         }
         Save-GitHubResidentDispatchQueue -RepoRoot $RepoRoot -Queue $queue
         $cleared = Clear-GitHubResidentDispatchSelectionFields -State $state
@@ -2302,11 +2312,13 @@ function Observe-GitHubResidentDispatchSelected {
             }
             $nowDl = (Get-GitHubResidentDispatchUtcNow).ToString('o')
             $queue = Update-GitHubResidentDispatchQueueItemFields -Queue $queue -JobId $jobId -ContentSha256 $hash -Set @{
-                status                 = 'queued'
-                child_deadline_exits   = ($prevExits + 1)
-                last_child_deadline_at = $nowDl
-                request_id             = $rid
-                attempt_id             = $aid
+                status                             = 'queued'
+                child_deadline_exits               = ($prevExits + 1)
+                last_child_deadline_at             = $nowDl
+                request_id                         = $rid
+                attempt_id                         = $aid
+                execution_attempt_started_at       = ''
+                still_running_heartbeat_attempt_at = ''
             }
             Save-GitHubResidentDispatchQueue -RepoRoot $RepoRoot -Queue $queue
             $cleared = Clear-GitHubResidentDispatchSelectionFields -State $state
@@ -2343,6 +2355,14 @@ function Observe-GitHubResidentDispatchSelected {
             Ok = $true; Reason = 'CHILD_EXIT_WITHOUT_TERMINAL'; Terminal = $true
             Lifecycle = 'BLOCKED'; JobId = $jobId; ChildAlive = $false; MaterializedCleanup = $cleanupCex
         }
+    }
+    # DISPATCH-072: heartbeat only on this still-executing return. Terminal, parked,
+    # and deadline-respawn returns above do not send one.
+    try {
+        Invoke-GitHubResidentDispatchStillRunningHeartbeat -RepoRoot $RepoRoot -JobId $jobId -ContentSha256 $hash
+    }
+    catch {
+        Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message ("STILL_RUNNING_NOTIFY_FAILED job={0}" -f $jobId)
     }
     return [pscustomobject]@{
         Ok = $true; Reason = 'IN_FLIGHT'; Terminal = $false; Lifecycle = $life
@@ -3375,9 +3395,11 @@ function Confirm-GitHubResidentDispatchExecutionGateApproveAck {
     $ackedAt = (Get-GitHubResidentDispatchUtcNow).ToString('o')
     $queue2 = Read-GitHubResidentDispatchQueue -RepoRoot $RepoRoot
     $queue2 = Update-GitHubResidentDispatchQueueItemFields -Queue $queue2 -JobId $JobId -ContentSha256 $hash -Set @{
-        exec_gate_ack      = 'APPROVED_ACKED'
-        exec_gate_status   = 'EXECUTION_APPROVED'
-        exec_gate_acked_at = $ackedAt
+        exec_gate_ack                      = 'APPROVED_ACKED'
+        exec_gate_status                   = 'EXECUTION_APPROVED'
+        exec_gate_acked_at                 = $ackedAt
+        execution_attempt_started_at       = $ackedAt
+        still_running_heartbeat_attempt_at = ''
     }
     Save-GitHubResidentDispatchQueue -RepoRoot $RepoRoot -Queue $queue2
     Write-GitHubResidentDispatchExecGateAckRecord -RepoRoot $RepoRoot -JobId $JobId `
@@ -3490,7 +3512,26 @@ function Invoke-GitHubResidentDispatchExecutionGate {
         }
     }
     if ($gateReason -eq 'AWAITING_EXECUTION_APPROVAL') {
-        [void](Invoke-GitHubResidentDispatchExecutionGateReceive -RepoRoot $RepoRoot -JobId $JobId -ContentSha256 $hash)
+        $recv = Invoke-GitHubResidentDispatchExecutionGateReceive -RepoRoot $RepoRoot -JobId $JobId -ContentSha256 $hash
+        $recvReason = [string]$recv.Reason
+        $recvOut = ''
+        if ($null -ne $recv.PSObject.Properties['Output']) { $recvOut = [string]$recv.Output }
+        $recvReasonMatch = [regex]::Match($recvOut, '(?m)^REASON=(.+)$')
+        if ($recvReasonMatch.Success -and -not [string]::IsNullOrWhiteSpace($recvReasonMatch.Groups[1].Value)) {
+            $recvReason = $recvReasonMatch.Groups[1].Value.Trim()
+        }
+        $recvOkText = $(if ([bool]$recv.Ok) { 'True' } else { 'False' })
+        $recvKey = $JobId + '|' + $hash
+        $recvSig = $recvOkText + '|' + $recvReason
+        $prevSig = ''
+        if ($script:GitHubResidentDispatchExecGateReceiveLog.ContainsKey($recvKey)) {
+            $prevSig = [string]$script:GitHubResidentDispatchExecGateReceiveLog[$recvKey]
+        }
+        if ($prevSig -cne $recvSig) {
+            $script:GitHubResidentDispatchExecGateReceiveLog[$recvKey] = $recvSig
+            Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                'EXECUTION_GATE_RECEIVE job={0} ok={1} reason={2}' -f $JobId, $recvOkText, $recvReason)
+        }
         $d2 = Get-GitHubResidentDispatchExecutionGateDecision -RepoRoot $RepoRoot -JobId $JobId -ContentSha256 $hash
         if ([string]$d2.Kind -eq 'APPROVED') {
             return [pscustomobject]@{
@@ -3539,6 +3580,25 @@ function Get-GitHubResidentDispatchParkedReadyAllowTokens {
         }
     }
     return @($tokens.ToArray())
+}
+
+function Save-GitHubResidentDispatchSelectedQueueStatus {
+    <#
+      DISPATCH-073: re-read the queue and set status=selected only.
+      The ack path may have written fields after an earlier snapshot.
+      Those stored values stay; this save does not change them.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$JobId,
+        [Parameter(Mandatory = $true)][string]$ContentSha256
+    )
+    $fresh = Read-GitHubResidentDispatchQueue -RepoRoot $RepoRoot
+    $fresh = Update-GitHubResidentDispatchQueueItemFields -Queue $fresh -JobId $JobId -ContentSha256 $ContentSha256 -Set @{
+        status = 'selected'
+    }
+    Save-GitHubResidentDispatchQueue -RepoRoot $RepoRoot -Queue $fresh
+    return $fresh
 }
 
 function Select-GitHubResidentDispatchNextJob {
@@ -3741,13 +3801,12 @@ function Select-GitHubResidentDispatchNextJob {
         return [pscustomobject]@{ Ok = $false; Reason = [string]$start.Reason; Selected = $false }
     }
 
-    $queue = Update-GitHubResidentDispatchQueueItemFields -Queue $queue -JobId $jobId -ContentSha256 $hash -Set @{
-        status = 'selected'
-    }
+    # DISPATCH-073: do not save the snapshot read at the start of this function.
+    # The ack path has written the attempt clock since that read.
+    [void](Save-GitHubResidentDispatchSelectedQueueStatus -RepoRoot $RepoRoot -JobId $jobId -ContentSha256 $hash)
     if ($publishRelaunch) {
         Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message ("PUBLICATION_RELAUNCH job={0} hash={1}" -f $jobId, $hash)
     }
-    Save-GitHubResidentDispatchQueue -RepoRoot $RepoRoot -Queue $queue
     # Start-* already persisted ownership fields; refresh tip only.
     $st2 = Read-GitHubResidentDispatchState -RepoRoot $RepoRoot
     $h2 = ConvertTo-GitHubResidentDispatchHashtable $st2
@@ -4980,6 +5039,184 @@ function Send-GitHubResidentDispatchLifecycleNotice {
         ("{0} kind={1} job={2} send={3} detail={4}" -f $LogTag, $Kind, $JobId, $sendReason, $detailLog))
     return [pscustomobject]@{
         Ok = $true; Reason = $sendReason; Sent = $sent; CapturePath = $capture; Kind = $Kind
+    }
+}
+
+function Format-GitHubResidentDispatchElapsed {
+    <# Hours and zero-padded minutes, or minutes only under one hour. #>
+    param([TimeSpan]$Elapsed)
+    if ($Elapsed.Ticks -lt 0) { $Elapsed = [TimeSpan]::Zero }
+    $totalMin = [int][Math]::Floor($Elapsed.TotalMinutes)
+    if ($totalMin -lt 60) { return ('{0}m' -f $totalMin) }
+    $hours = [int][Math]::Floor($totalMin / 60.0)
+    $mins = $totalMin % 60
+    return ('{0}h {1:D2}m' -f $hours, $mins)
+}
+
+function Test-GitHubResidentDispatchStillRunningHeartbeatDue {
+    <#
+      DISPATCH-072: pure due decision. Due when JobState is executing and at least
+      30 minutes have passed since the later of execution start and the last
+      heartbeat attempt. No queue or Telegram access.
+    #>
+    param(
+        [string]$ExecutionStartedAt = '',
+        [string]$LastHeartbeatAttemptAt = '',
+        [datetime]$NowUtc = ([datetime]::UtcNow),
+        [string]$JobState = ''
+    )
+    $notDue = {
+        param([string]$Why)
+        return [pscustomobject]@{ Due = $false; Reason = $Why; ElapsedText = '' }
+    }
+    if ($JobState -cne 'executing') { return (& $notDue 'NOT_EXECUTING') }
+    $started = ConvertTo-GitHubResidentDispatchUtcDateTime -Value $ExecutionStartedAt
+    if ($null -eq $started) { return (& $notDue 'NO_START') }
+    $now = $NowUtc
+    if ($now.Kind -ne [DateTimeKind]::Utc) { $now = $now.ToUniversalTime() }
+    $anchor = $started
+    if (-not [string]::IsNullOrWhiteSpace($LastHeartbeatAttemptAt)) {
+        $last = ConvertTo-GitHubResidentDispatchUtcDateTime -Value $LastHeartbeatAttemptAt
+        if ($null -ne $last -and $last -gt $anchor) { $anchor = $last }
+    }
+    $sinceStart = $now - $started
+    $elapsedText = Format-GitHubResidentDispatchElapsed -Elapsed $sinceStart
+    if (($now - $anchor) -ge [TimeSpan]::FromMinutes(30)) {
+        return [pscustomobject]@{ Due = $true; Reason = 'DUE'; ElapsedText = $elapsedText }
+    }
+    return [pscustomobject]@{ Due = $false; Reason = 'INTERVAL'; ElapsedText = $elapsedText }
+}
+
+function Set-GitHubResidentDispatchExecutionAttemptStartIfEmpty {
+    <# Record a fresh attempt clock only when the queue item does not already have one. #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$JobId,
+        [Parameter(Mandatory = $true)][string]$ContentSha256
+    )
+    $queue = Read-GitHubResidentDispatchQueue -RepoRoot $RepoRoot
+    $item = Find-GitHubResidentDispatchQueueItem -Queue $queue -JobId $JobId -ContentSha256 $ContentSha256
+    if ($null -eq $item) { return }
+    $existing = [string](Get-GitHubResidentDispatchProp $item 'execution_attempt_started_at' '')
+    if (-not [string]::IsNullOrWhiteSpace($existing)) { return }
+    $now = (Get-GitHubResidentDispatchUtcNow).ToString('o')
+    $queue = Update-GitHubResidentDispatchQueueItemFields -Queue $queue -JobId $JobId -ContentSha256 $ContentSha256 -Set @{
+        execution_attempt_started_at       = $now
+        still_running_heartbeat_attempt_at = ''
+    }
+    Save-GitHubResidentDispatchQueue -RepoRoot $RepoRoot -Queue $queue
+}
+
+function Send-GitHubResidentDispatchStillRunningNotice {
+    <#
+      Format v1, composed here. The lifecycle sender's Kind set has no Still-running
+      headline, and that sender is unchanged so existing notices stay as they are.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$JobId,
+        [Parameter(Mandatory = $true)][string]$ElapsedText
+    )
+    $noticeCommon = Join-Path $script:GitHubResidentDispatchScriptDir 'ApprovalGateCommon.ps1'
+    if (-not (Get-Command Get-NotificationEmoji -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $noticeCommon)) {
+        . $noticeCommon
+    }
+    if (-not (Get-Command Get-NotificationEmoji -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Ok = $false; Sent = $false; Reason = 'NOTICE_HELPER_MISSING' }
+    }
+    $emoji = Get-NotificationEmoji 'yellow'
+    $dash = Get-NotificationEmDash
+    $proj = Get-ServedRepoProjectIdentity -RepoRoot $RepoRoot
+    $clock = Get-NotificationJstClockLine
+    $text = (@(
+            ('{0} Still running {1} {2}' -f $emoji, $dash, $JobId),
+            ('Project: {0}' -f $proj),
+            ('Elapsed: {0}' -f $ElapsedText),
+            'Next: No action needed.',
+            $clock
+        ) -join "`n")
+    $capture = Join-Path (Get-GitHubResidentDispatchDir -RepoRoot $RepoRoot) ('still-running-{0}.capture.json' -f $JobId)
+    $dry = Test-GitHubResidentDispatchLifecycleNotifyDryRun
+    $capObj = [ordered]@{
+        kind     = 'STILL_RUNNING'
+        job_id   = $JobId
+        text     = $text
+        keyboard = $null
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $capDir = Split-Path -Parent $capture
+    if (-not (Test-Path -LiteralPath $capDir)) { New-Item -ItemType Directory -Force -Path $capDir | Out-Null }
+    [System.IO.File]::WriteAllText($capture, (($capObj | ConvertTo-Json -Depth 5) + "`n"), $utf8)
+    if ($dry) {
+        return [pscustomobject]@{ Ok = $true; Sent = $true; Reason = 'DRY_RUN_CAPTURED'; CapturePath = $capture }
+    }
+    $token = ''
+    $chat = ''
+    try {
+        if (Get-Command Get-PipelineEnvValue -ErrorAction SilentlyContinue) {
+            $token = [string](Get-PipelineEnvValue -Name 'TELEGRAM_BOT_TOKEN')
+            $chat = [string](Get-PipelineEnvValue -Name 'TELEGRAM_CHAT_ID')
+        }
+    }
+    catch { $token = ''; $chat = '' }
+    if ([string]::IsNullOrWhiteSpace($token) -or [string]::IsNullOrWhiteSpace($chat)) {
+        return [pscustomobject]@{ Ok = $false; Sent = $false; Reason = 'MISSING_TELEGRAM_ENV'; CapturePath = $capture }
+    }
+    if (-not (Get-Command Invoke-TelegramApiJson -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Ok = $false; Sent = $false; Reason = 'SEND_HELPER_MISSING'; CapturePath = $capture }
+    }
+    $payload = @{
+        chat_id                  = $chat
+        text                     = $text
+        disable_web_page_preview = $true
+    }
+    $r = Invoke-TelegramApiJson -Token $token -Method 'sendMessage' -Payload $payload
+    $apiOk = $false
+    if ($null -ne $r -and $null -ne $r.PSObject.Properties['ok']) { $apiOk = [bool]$r.ok }
+    if (-not $apiOk) {
+        return [pscustomobject]@{ Ok = $false; Sent = $false; Reason = 'SEND_FAILED'; CapturePath = $capture }
+    }
+    return [pscustomobject]@{ Ok = $true; Sent = $true; Reason = 'SENT'; CapturePath = $capture }
+}
+
+function Invoke-GitHubResidentDispatchStillRunningHeartbeat {
+    <#
+      One watch-cycle attempt. Records the attempt time before the send so a
+      failure cannot retry until the next interval. Does not change job status.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$JobId,
+        [Parameter(Mandatory = $true)][string]$ContentSha256
+    )
+    $queue = Read-GitHubResidentDispatchQueue -RepoRoot $RepoRoot
+    $item = Find-GitHubResidentDispatchQueueItem -Queue $queue -JobId $JobId -ContentSha256 $ContentSha256
+    if ($null -eq $item) { return }
+    $startedAt = [string](Get-GitHubResidentDispatchProp $item 'execution_attempt_started_at' '')
+    $lastAt = [string](Get-GitHubResidentDispatchProp $item 'still_running_heartbeat_attempt_at' '')
+    $decision = Test-GitHubResidentDispatchStillRunningHeartbeatDue -ExecutionStartedAt $startedAt `
+        -LastHeartbeatAttemptAt $lastAt -NowUtc (Get-GitHubResidentDispatchUtcNow) -JobState 'executing'
+    if (-not [bool]$decision.Due) { return }
+    $attemptAt = (Get-GitHubResidentDispatchUtcNow).ToString('o')
+    $queue = Update-GitHubResidentDispatchQueueItemFields -Queue $queue -JobId $JobId -ContentSha256 $ContentSha256 -Set @{
+        still_running_heartbeat_attempt_at = $attemptAt
+    }
+    Save-GitHubResidentDispatchQueue -RepoRoot $RepoRoot -Queue $queue
+    $notice = $null
+    try {
+        $notice = Send-GitHubResidentDispatchStillRunningNotice -RepoRoot $RepoRoot -JobId $JobId `
+            -ElapsedText ([string]$decision.ElapsedText)
+    }
+    catch {
+        $notice = [pscustomobject]@{ Sent = $false; Reason = 'SEND_THREW' }
+    }
+    if ($null -ne $notice -and [bool]$notice.Sent) {
+        Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+            'STILL_RUNNING_NOTIFY job={0} elapsed={1}' -f $JobId, [string]$decision.ElapsedText)
+    }
+    else {
+        Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+            'STILL_RUNNING_NOTIFY_FAILED job={0}' -f $JobId)
     }
 }
 

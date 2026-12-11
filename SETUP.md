@@ -13,8 +13,23 @@ Part 1 where your own GitHub account is needed).
 Follow those, tell the AI you are done, and it will
 finish.
 
+Two things before you start:
+
+- **Use the Local agent in Cursor, not a Cloud
+  agent.** A cloud agent runs on Cursor's servers,
+  not on your PC, and it cannot write to your
+  repositories or set up your PC. In Cursor, start
+  a new chat and make sure the agent mode is set
+  to Local before you hand it this file.
+- **Clone into a folder you can write to.** Open
+  PowerShell, go to your Documents folder first
+  (`cd ~/Documents`), and clone there. Cloning
+  into a folder your account cannot write to
+  fails with "Permission denied".
+
 When setup completes, the AI shows you a passphrase.
-You then approve one test job on Telegram, and the
+You then approve one test job on Telegram (by
+pressing its "Execute this Job" button), and the
 report that comes back must contain the same
 passphrase. If it matches, the loop between your
 phone and your PC works.
@@ -45,6 +60,12 @@ describe files and work on your own PC.
 ## Part 1 — For the AI: automatic setup
 
 You are setting up this kit on the owner's PC.
+You must be running as a **Local** agent on the
+owner's PC. If you are running as a Cloud agent,
+stop and tell the owner to start a new chat with
+the agent mode set to Local: a cloud agent cannot
+write to the owner's repositories or set up their
+PC, and its pushes are refused.
 Use files, code and commands only. Do not operate
 the screen or GUI on the owner's behalf. Never ask
 the owner for a Telegram token or any other secret,
@@ -66,8 +87,10 @@ says it does. If a script is blocked by the Windows
 execution policy, run that single invocation with a
 process-scoped bypass only (for example
 `powershell -ExecutionPolicy Bypass -File <script>`).
-Never change the machine-wide or user-wide execution
-policy.
+Never change the machine-wide execution policy, and
+do not change the user-scope policy on the owner's
+behalf (the owner sets their own in Part 2,
+step 2.4, for the agent CLI).
 
 Do these steps in order.
 
@@ -98,10 +121,11 @@ Do these steps in order.
    this repository.
    If `origin` already points at a repository the
    owner owns, continue without changing it.
-   If GitHub asks the owner to sign in in the browser
-   during this first push, the owner signs in
-   themselves; wait for them to say they are done,
-   then continue.
+   During this first push, a browser window may
+   open and ask the owner to sign in to GitHub.
+   That is expected: the owner signs in themselves,
+   in the browser; wait for them to say they are
+   done, then continue.
 
 3. Create the installation identity. Read
    `scripts\New-PipelineInstallationIdentity.ps1`
@@ -263,10 +287,11 @@ Do these steps in order.
       with Part 2)
     Then tell the owner: the dispatcher is running
     from Part 2, step 2.6, and the paper was placed
-    in step 12. Approve the job
-    JOB-SMOKE-001 on Telegram when it arrives, and
-    compare the passphrase in the report with the
-    one above. A match means setup is complete.
+    in step 12. When the approval for
+    JOB-SMOKE-001 arrives on Telegram, press its
+    **"Execute this Job"** button, and compare
+    the passphrase in the report with the one
+    above. A match means setup is complete.
 
 ---
 
@@ -298,11 +323,20 @@ here is pasted into an AI chat.
    step 2.3 with the new token.
 3. In the JSON, find `"chat":{"id": 123456789}`.
    That number is your chat id.
+   If the page instead shows `"result":[]`, the
+   bot has not received your message yet: open the
+   chat with your new bot itself (not BotFather),
+   press **START** there (or send `/start`), then
+   reload the getUpdates page.
 
 ### 2.3 Store the two values on your PC
 
 Open PowerShell and run these two lines with your
-own values:
+own values. **Paste and run them one line at a
+time** (pasting both at once can trigger a
+multi-line paste warning in Windows Terminal),
+and replace the placeholder values with your own
+before running each line:
 
 ```
 [Environment]::SetEnvironmentVariable('TELEGRAM_BOT_TOKEN', 'your token', 'User')
@@ -314,13 +348,26 @@ values take effect.
 
 ### 2.4 Sign in to the Cursor agent CLI
 
-In PowerShell, run:
+First, allow your own PowerShell to run the
+agent CLI. On a fresh Windows account the default
+policy blocks it (the `agent` command is a
+PowerShell script). Run this once, in PowerShell:
+
+```
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+```
+
+(This sets the policy for your user account only,
+on your own PC.)
+
+Then sign in:
 
 ```
 agent login
 ```
 
-and follow the sign-in prompts.
+and follow the sign-in prompts (a browser window
+opens for the Cursor sign-in).
 
 If PowerShell says `agent` is not recognized, the
 CLI is not installed yet. Install it first, in
@@ -333,14 +380,37 @@ irm 'https://cursor.com/install?win32=true' | iex
 Then close and reopen PowerShell, check with
 `agent --version`, and run `agent login` again.
 
-### 2.5 Trust the clone folder in Cursor
+### 2.5 Create the trust record for the clone folder
 
-Open the clone folder in Cursor (the folder your
-AI has been working in). If Cursor asks whether
-you trust the workspace or its authors, choose
-to trust it. The dispatcher checks for this
-trust record before it starts, and will refuse
-to start without it.
+The dispatcher checks for a trust record for the
+clone folder before it starts, and refuses to
+start without it. The record is created by
+running the agent CLI once inside the folder:
+
+1. Open PowerShell.
+2. Go to the clone folder (your AI can tell you
+   the exact path):
+
+   ```
+   cd <path to the clone folder>
+   ```
+
+3. Run the agent once:
+
+   ```
+   agent "hello"
+   ```
+
+   It answers briefly and exits. The trust record
+   now exists.
+
+Opening the folder in Cursor and changing the
+"Workspace Trust" setting does **not** create
+this record by itself; the PowerShell steps
+above are the way that works. (If Cursor
+separately asks whether you trust the workspace
+when you open the folder, choose to trust it as
+well.)
 
 ### 2.6 Start the dispatcher
 
@@ -358,10 +428,11 @@ to start without it.
 Then tell your AI that Part 2 is done. Your AI
 now places the test job paper; the approval
 arrives on Telegram after that. You already have
-the passphrase (your AI showed it during setup),
-so you can approve it when it comes, and compare
-the passphrase in the report with the one your
-AI showed you.
+the passphrase (your AI showed it during setup).
+When the approval arrives, press its
+**"Execute this Job"** button, and afterwards
+compare the passphrase in the report with the
+one your AI showed you.
 
 ---
 
@@ -454,11 +525,12 @@ stating the passphrase string verbatim.
   Repeat 2.4.
 - **Start is refused and the Switch or the
   dispatcher mentions trust (TRUST_MARKER_ABSENT,
-  WORKSPACE_NOT_TRUSTED).** Repeat 2.5, making
-  sure the folder you open in Cursor is the exact
-  clone folder your AI set up, and that you
-  accepted the trust prompt. Then start again
-  (2.6).
+  WORKSPACE_NOT_TRUSTED).** Repeat 2.5 exactly as
+  written there: in PowerShell, `cd` into the
+  exact clone folder your AI set up and run
+  `agent "hello"` once. (Opening the folder in
+  Cursor does not create the record.) Then start
+  again (2.6).
 - **The dispatcher refuses with
   REPO_IDENTITY_MISMATCH.** The repository named
   in the binding (Part 1, step 4) differs from
