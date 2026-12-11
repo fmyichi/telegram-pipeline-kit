@@ -348,6 +348,10 @@ Do these steps in order.
     `PIPELINE_INSTALLATION.md` (show the owner
     both lines). A match means the job really
     ran on this PC, and setup is complete.
+    Also tell the owner that the kinds of
+    notices Telegram will bring from now on are
+    listed under "What arrives on Telegram" in
+    this document.
 
 13. Hand over to the owner's director AI. When
     the smoke test has completed and the lines
@@ -755,3 +759,42 @@ stating the Canonical commit line verbatim.
   binding (Part 1, step 4): a mismatch usually
   means the job read a different repository's
   record than this installation's.
+
+---
+
+## What arrives on Telegram
+
+Once the dispatcher is running, notices arrive in
+your bot chat. Every notice starts with a colored
+mark and a headline, followed by the job id (or
+the name of the part that stopped). Only one
+kind ever needs your action.
+
+- **🟡 Execution approval needed — (job id)**
+  A job is waiting for your decision. This is
+  the only notice with buttons: **Execute this
+  Job** starts the work, **Reject** drops the
+  job. Nothing runs until you tap Execute.
+- **📥 Job started — (job id)**
+  You approved, and the work has begun.
+  No action needed.
+- **🟡 Still running — (job id)**
+  A long job is still going. This repeats about
+  every 30 minutes and shows the elapsed time.
+  No action needed.
+- **🟢 Done — (job id)**
+  The job finished. Its report is in the
+  repository. No action needed.
+- **🔴 Failed — (job id)**
+  The job stopped with a problem. No action
+  needed from you: tell your director AI, and it
+  will read the job's record and decide the next
+  step with you.
+- **🔴 Blocked — (name)**
+  The machinery itself stopped, for example the
+  sync check described in this document. Some
+  of these settle by themselves. If the same one
+  keeps arriving, tell your AI.
+- **🟢 Recovered — (name)**
+  A blocked state cleared, and things are
+  moving again. No action needed.

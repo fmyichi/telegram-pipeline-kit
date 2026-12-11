@@ -37,6 +37,33 @@ their SHA-256 hash in the paper you approved.
 See `ARCHITECTURE.md` for the full picture and
 `AGENT_RULES.md` for the rules the agents follow.
 
+## What arrives on Telegram
+
+Every notice starts with a colored mark and a
+headline, followed by the job id (or the name of
+the part that stopped). Only one kind ever needs
+your action.
+
+- **🟡 Execution approval needed** — a job is
+  waiting. This is the only notice with buttons:
+  **Execute this Job** starts the work, **Reject**
+  drops it. Nothing runs until you tap Execute.
+- **📥 Job started** — you approved, and the work
+  has begun. No action needed.
+- **🟡 Still running** — a long job is still
+  going; this repeats about every 30 minutes.
+  No action needed.
+- **🟢 Done** — the job finished; its report is
+  in the repository. No action needed.
+- **🔴 Failed** — the job stopped with a problem.
+  Tell your director AI; it reads the record and
+  decides the next step with you.
+- **🔴 Blocked** — the machinery itself stopped.
+  Some of these settle by themselves; if the same
+  one keeps arriving, tell your AI.
+- **🟢 Recovered** — a blocked state cleared.
+  No action needed.
+
 ## Requirements
 
 - A Windows PC that can stay on while you use it
@@ -54,8 +81,9 @@ coding tool, and hand the AI the whole of
 `SETUP.md`. It does most of the setup itself and
 stops at the few steps only you can do. At the end,
 a smoke test proves the loop: you approve one test
-job on Telegram, and the report must contain the
-same passphrase your AI showed you during setup.
+job on Telegram, and your AI checks that the
+report's copy of the installation record's
+Canonical commit line matches the record itself.
 
 Keep your working copy of this repository private.
 Job papers and reports travel inside it, and they
