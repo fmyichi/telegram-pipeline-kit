@@ -6,8 +6,14 @@ approve them on Telegram before anything runs.
 **New here?** Follow the illustrated quickstart:
 https://front-mission.net/quickstart/
 
-**Free.** The kit is free under the MIT license.
-There is no paid edition and no feature split.
+**Free — and complete as released.** This kit
+is free under the MIT license. This public
+edition is the initial release: it is complete
+as it stands, and no maintenance is planned
+for it. A maintained edition — the same kit,
+kept up to date — is planned separately, by
+subscription. There is no feature split: the
+difference is only whether updates continue.
 
 You write a short job paper (a Markdown file in this
 repository). A small dispatcher on your PC notices
