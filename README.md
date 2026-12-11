@@ -3,6 +3,9 @@
 Give your AI coding agent jobs from your phone, and
 approve them on Telegram before anything runs.
 
+**New here?** Follow the illustrated quickstart (in Japanese):
+https://front-mission.net/quickstart/
+
 You write a short job paper (a Markdown file in this
 repository). A small dispatcher on your PC notices
 it, asks you on Telegram, and only after your
