@@ -1251,36 +1251,8 @@ function Invoke-JobPostApprovalContinuationForJob {
                         -ReportRel ([string]$ready.ReportRel) -Auto $true
                 }
                 # DISPATCH-029 Change 3: park notice once on the transition only.
-                try {
-                    $parkDetail = ('Work finished; results parked. Next: local publish or discard ({0}).' -f [string]$pub.Reason)
-                    if ([bool]$autoDone.Ok) { $parkDetail = 'Work finished; publishing automatically.' }
-                    if (Get-Command Send-GitHubResidentDispatchLifecycleNotice -ErrorAction SilentlyContinue) {
-                        [void](Send-GitHubResidentDispatchLifecycleNotice -RepoRoot $RepoRoot -Kind 'COMPLETED' `
-                                -JobId $JobId -Detail $parkDetail `
-                                -CaptureName ('park-notice-{0}.capture.json' -f $JobId) `
-                                -LogTag 'PARK_NOTICE')
-                    }
-                    elseif (Get-Command Invoke-JobIntakeLifecycleNotify -ErrorAction SilentlyContinue) {
-                        $prevCap = $script:JobIntakeNotifyCaptureDir
-                        $prevDry = $script:JobIntakeNotifyDryRun
-                        try {
-                            $capDir = Join-Path $RepoRoot '.pipeline-local\github-resident-dispatch'
-                            if (-not (Test-Path -LiteralPath $capDir)) {
-                                New-Item -ItemType Directory -Force -Path $capDir | Out-Null
-                            }
-                            $script:JobIntakeNotifyCaptureDir = $capDir
-                            if ([string]$env:RESIDENT_DISPATCH_LIFECYCLE_NOTIFY_DRY_RUN -eq '1') {
-                                $script:JobIntakeNotifyDryRun = $true
-                            }
-                            [void](Invoke-JobIntakeLifecycleNotify -RepoRoot $RepoRoot -JobId $JobId -Kind 'COMPLETED' `
-                                    -Stage 'parked' -Detail $parkDetail)
-                        }
-                        finally {
-                            $script:JobIntakeNotifyCaptureDir = $prevCap
-                            $script:JobIntakeNotifyDryRun = $prevDry
-                        }
-                    }
-                } catch { }
+                Send-FixedOperationParkNotice -RepoRoot $RepoRoot -JobId $JobId `
+                    -PublicationReason ([string]$pub.Reason) -Auto:([bool]$autoDone.Ok)
             }
             return [pscustomobject]@{
                 Status = 'PARKED'; Reason = [string]$pub.Reason; JobId = $JobId
@@ -1586,6 +1558,13 @@ function Send-FixedOperationParkNotice {
     }
     else {
         $parkDetail = ('Work finished; results parked. Next: local publish or discard ({0}).' -f $PublicationReason)
+        try {
+            $held = Get-JobPostApprovalPaperPublication -RepoRoot $RepoRoot -JobId $JobId
+            if ([string]$held.State -eq 'hold') {
+                $parkDetail = 'Work finished; results parked by the paper (publication: hold). Next: local publish or discard.'
+            }
+        }
+        catch { }
     }
     try {
         if (Get-Command Send-GitHubResidentDispatchLifecycleNotice -ErrorAction SilentlyContinue) {
@@ -1618,21 +1597,30 @@ function Send-FixedOperationParkNotice {
     catch { }
 }
 
-function Test-AgentTaskPublicationAuto {
-    <# DISPATCH-062. Only agent_task_poc with publication: auto. Other types stay parked. #>
+function Get-JobPostApprovalPaperPublication {
+    <# DISPATCH-076. Publication state of the live paper, for any type. #>
     param([string]$RepoRoot, [string]$JobId)
-    if (-not (Get-Command Get-LiveJobInboxSha256 -ErrorAction SilentlyContinue)) { return $false }
-    if (-not (Get-Command Get-JobIntakeFrontMatterMap -ErrorAction SilentlyContinue)) { return $false }
+    $none = [pscustomobject]@{ Ok = $false; Reason = ''; Auto = $false; State = '' }
+    if (-not (Get-Command Get-LiveJobInboxSha256 -ErrorAction SilentlyContinue)) { return $none }
+    if (-not (Get-Command Get-JobIntakeFrontMatterMap -ErrorAction SilentlyContinue)) { return $none }
+    if (-not (Get-Command Test-DispatchPublicationField -ErrorAction SilentlyContinue)) { return $none }
     $live = Get-LiveJobInboxSha256 -RepoRoot $RepoRoot -JobId $JobId
-    if (-not $live.Ok) { return $false }
+    if (-not $live.Ok) { return $none }
     $full = Join-Path $RepoRoot (($live.Path -replace '/', '\'))
-    if (-not (Test-Path -LiteralPath $full)) { return $false }
+    if (-not (Test-Path -LiteralPath $full)) { return $none }
     $fm = Get-JobIntakeFrontMatterMap ([System.IO.File]::ReadAllText($full))
-    $type = ''
-    $pub = ''
-    if ($fm.Map.ContainsKey('type')) { $type = [string]$fm.Map['type'] }
-    if ($fm.Map.ContainsKey('publication')) { $pub = [string]$fm.Map['publication'] }
-    return ($type -eq 'agent_task_poc' -and $pub -ceq 'auto')
+    $map = @{}
+    if ($null -ne $fm.Map) {
+        foreach ($k in @($fm.Map.Keys)) { $map[[string]$k] = $fm.Map[$k] }
+    }
+    return (Test-DispatchPublicationField -Map $map)
+}
+
+function Test-AgentTaskPublicationAuto {
+    <# DISPATCH-076. Auto unless the live paper declares hold or an invalid value. Any type. #>
+    param([string]$RepoRoot, [string]$JobId)
+    $paper = Get-JobPostApprovalPaperPublication -RepoRoot $RepoRoot -JobId $JobId
+    return ([string]$paper.State -eq 'auto')
 }
 
 function Resolve-FixedOperationParkPaper {

@@ -183,13 +183,16 @@ function Test-ExternalWorkspaceReportToken {
 if (-not (Get-Command Test-DispatchPublicationField -ErrorAction SilentlyContinue)) {
     function Test-DispatchPublicationField {
         param([hashtable]$Map)
-        if ($null -eq $Map -or -not $Map.ContainsKey('publication')) {
-            return [pscustomobject]@{ Ok = $true; Reason = ''; Auto = $false }
+        $present = ($null -ne $Map -and $Map.ContainsKey('publication'))
+        $value = ''
+        if ($present) { $value = [string]$Map['publication'] }
+        if (-not $present -or $value -ceq 'auto') {
+            return [pscustomobject]@{ Ok = $true; Reason = ''; Auto = $true; State = 'auto' }
         }
-        if ([string]$Map['publication'] -cne 'auto') {
-            return [pscustomobject]@{ Ok = $false; Reason = 'PUBLICATION_VALUE_INVALID'; Auto = $false }
+        if ($value -ceq 'hold') {
+            return [pscustomobject]@{ Ok = $true; Reason = ''; Auto = $false; State = 'hold' }
         }
-        return [pscustomobject]@{ Ok = $true; Reason = ''; Auto = $true }
+        return [pscustomobject]@{ Ok = $false; Reason = 'PUBLICATION_VALUE_INVALID'; Auto = $false; State = 'invalid' }
     }
 }
 

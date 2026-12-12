@@ -19,9 +19,9 @@ You write a short job paper (a Markdown file in this
 repository). A small dispatcher on your PC notices
 it, asks you on Telegram, and only after your
 approval does the local agent do the work. The
-report comes back into the repository, and jobs that
-need your eyes wait for a Publish decision that you
-make on the PC itself.
+report comes back into the repository by itself.
+A paper can instead hold its result back, for a
+Publish decision that you make on the PC itself.
 
 ## How it works
 
@@ -34,8 +34,8 @@ make on the PC itself.
    are accepted only from your registered chat id.
 4. The **local agent** (Cursor's agent CLI) carries
    out the job and writes a report. Results are
-   parked until you publish them from the PC, unless
-   the paper itself says `publication: auto`.
+   published into the repository automatically,
+   unless the paper itself says `publication: hold`.
 
 The agent that runs jobs has **no shell**. It cannot
 invent commands on the spot. The only things that
@@ -57,13 +57,22 @@ your action.
   waiting. This is the only notice with buttons:
   **Execute this Job** starts the work, **Reject**
   drops it. Nothing runs until you tap Execute.
+  A normal request ends with the line
+  "Publication is automatic; this approval covers
+  it." — approving also covers the result landing
+  in the repository.
 - **📥 Job started** — you approved, and the work
   has begun. No action needed.
 - **🟡 Still running** — a long job is still
   going; this repeats about every 30 minutes.
   No action needed.
 - **🟢 Done** — the job finished; its report is
-  in the repository. No action needed.
+  in the repository. No action needed. If the
+  paper held the result back (`publication:
+  hold`), this notice says so instead, and the
+  Publish decision is yours, on the PC.
+- **✅ Job finalized** — the job's record is
+  finalized. No action needed.
 - **🔴 Failed** — the job stopped with a problem.
   Tell your director AI; it reads the record and
   decides the next step with you.

@@ -39,7 +39,7 @@ intake_preferred_adapter: cursor_cli_v1
 | `type` | Yes | One of the eligible types below. |
 | `intake_allow_paths` | Yes | Comma-separated, repository-relative paths the job may write. The report path goes here. |
 | `intake_preferred_adapter` | For agent and external-workspace jobs | `cursor_cli_v1`. A paper of type `external_script_poc` must NOT carry this field. |
-| `publication` | No | `auto` lets the mechanism publish the result by itself. Without it, a finished job waits for the operator's local Publish / Discard decision. |
+| `publication` | No | Absent, or `auto`: the mechanism publishes the result by itself. `hold`: a finished job waits for the operator's local Publish / Discard decision. Any other value is refused. Declare `hold` when the owner wants to see the result on the PC before it lands in the repository; the owner asks for it, and the director declares it in the paper. |
 
 ## Eligible types
 

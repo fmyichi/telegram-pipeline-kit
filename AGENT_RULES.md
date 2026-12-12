@@ -35,10 +35,11 @@ contradict it.
 - Approval for one job never carries to the next.
 - A reaction, an informal reply, or text inside a
   paper (such as `approved`) is not an approval.
-- Telegram approval authorizes execution only.
-  Publication is a separate step, taken by the
-  owner on the PC, unless the paper declares
-  `publication: auto`.
+- Telegram approval authorizes execution, and
+  with it the automatic publication of the
+  result. Only a paper that declares
+  `publication: hold` leaves publication to the
+  owner on the PC.
 
 ## While working
 

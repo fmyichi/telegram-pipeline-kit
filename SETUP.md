@@ -388,7 +388,7 @@ Do these steps in order.
     - A job is done when the repository's outcome record says COMPLETED and you have checked the report against the paper — not when the report alone claims success.
     - Never put secrets (tokens, keys, passwords) in a paper or a report.
     - The local agent cannot improvise commands. A paper must be self-contained: goal, exact task, deliverable, boundaries.
-    - Unless a paper declares `publication: auto`, a finished job waits for my Publish decision on my PC.
+    - A finished job publishes its result into the repository by itself. Only a paper that declares `publication: hold` waits for my Publish decision on my PC.
     Start with a small read-only job so we can watch one full round together.
     ```
 
@@ -677,7 +677,7 @@ stating the Canonical commit line verbatim.
 
 # Safety
 
-- This paper declares publication: auto; no operator
+- Publication is automatic; no operator
   Publish action is needed after the run.
 ```
 
@@ -775,6 +775,10 @@ kind ever needs your action.
   the only notice with buttons: **Execute this
   Job** starts the work, **Reject** drops the
   job. Nothing runs until you tap Execute.
+  A normal request ends with the line
+  "Publication is automatic; this approval covers
+  it." — approving also covers the result landing
+  in the repository.
 - **📥 Job started — (job id)**
   You approved, and the work has begun.
   No action needed.
@@ -784,7 +788,19 @@ kind ever needs your action.
   No action needed.
 - **🟢 Done — (job id)**
   The job finished. Its report is in the
-  repository. No action needed.
+  repository. No action needed. If the paper
+  held the result back (`publication: hold`),
+  this notice says the result is parked, and
+  the Publish decision is yours, on the PC:
+  run `scripts\Publish-GitHubResidentReadyJob.ps1`
+  to publish it, or
+  `scripts\Discard-GitHubResidentReadyJob.ps1`
+  to discard it.
+- **✅ Job finalized — (job id)**
+  The job's record is finalized. This notice
+  has its own shape: it shows the job, the
+  branch, the commit, and "State: FINALIZED".
+  No action needed.
 - **🔴 Failed — (job id)**
   The job stopped with a problem. No action
   needed from you: tell your director AI, and it

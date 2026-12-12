@@ -3084,10 +3084,11 @@ function Invoke-GitHubResidentDispatchExecutionGateNotify {
     }
     elseif (Get-Command Build-ExecutionApprovalSummary -ErrorAction SilentlyContinue) {
         $pubRaw = Get-GitHubResidentDispatchFrontMatterValue -PaperText $PaperText -Key 'publication'
-        if ([string]$type -eq 'agent_task_poc' -and -not [string]::IsNullOrWhiteSpace([string]$pubRaw) -and [string]$pubRaw -cne 'auto') {
+        $pubText = [string]$pubRaw
+        if ([string]$type -eq 'agent_task_poc' -and -not [string]::IsNullOrWhiteSpace($pubText) -and $pubText -cne 'auto' -and $pubText -cne 'hold') {
             return [pscustomobject]@{ Ok = $false; Reason = 'PUBLICATION_VALUE_INVALID'; Output = ''; Notified = $false }
         }
-        $agentAuto = ([string]$type -eq 'agent_task_poc' -and [string]$pubRaw -ceq 'auto')
+        $agentAuto = ([string]::IsNullOrWhiteSpace($pubText) -or $pubText -ceq 'auto')
         $intakeModel = [string](Get-GitHubResidentDispatchFrontMatterValue -PaperText $PaperText -Key 'intake_model')
         if (-not [string]::IsNullOrWhiteSpace($intakeModel)) {
             $prefModel = [string](Get-GitHubResidentDispatchFrontMatterValue -PaperText $PaperText -Key 'intake_preferred_adapter')

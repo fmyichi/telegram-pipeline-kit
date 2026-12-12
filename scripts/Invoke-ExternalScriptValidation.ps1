@@ -155,7 +155,7 @@ function New-XsGit([string]$Name, [string]$JobId, [string]$Paper) {
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'work init failed' }
     & git -C $work checkout -B main 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'branch failed' }
-    $githubUrl = 'https://github.com/example/kit-repo.git'
+    $githubUrl = 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git'
     & git -C $work remote add origin $githubUrl 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'remote failed' }
     $bareUrl = 'file:///' + (($bare -replace '\\', '/').TrimStart('/'))
@@ -371,8 +371,15 @@ $okReportOk = ($okReport.Contains('# External script report') -and $okReport.Con
         -and $okReport.Contains('field.label: alpha') -and $okReport.Contains('field.count: 3') `
         -and $okReport.Contains('external: output/reports/SHIP.md') -and $okReport.Contains('external: output/diagnostics/note.txt') `
         -and $okReport.Contains('protected_verification: UNCHANGED'))
+$okDec = $null
+$okDecPath = Get-PublicationDecisionPath -RepoRoot $ok.Work -JobId 'JOB-XS-OK-001'
+if (Test-Path -LiteralPath $okDecPath) {
+    try { $okDec = Get-Content -LiteralPath $okDecPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $okDec = $null }
+}
+$okSource = ''
+if ($null -ne $okDec -and $null -ne $okDec.PSObject.Properties['decision_source']) { $okSource = [string]$okDec.decision_source }
 $okPark = ($ok.IntakeLife -eq 'EXTERNAL_SCRIPT_PENDING' -and $okLife -eq 'AWAITING_PUBLICATION_DECISION' -and $okReportOk `
-        -and -not (Test-Path -LiteralPath (Get-PublicationDecisionPath -RepoRoot $ok.Work -JobId 'JOB-XS-OK-001')) `
+        -and $okSource -eq 'auto' `
         -and (Test-ExternalWorkspacePathSetsEqual -Left $okExternal -Right @('output/reports/SHIP.md', 'output/diagnostics/note.txt')) `
         -and [string](Get-JobIntakeRecProp $ok.Rec 'script_exit_code') -eq '0' -and [string](Get-JobIntakeRecProp $ok.Rec 'script_sha256') -eq $ok.Sha `
         -and $okLog.Contains('hello-from-xs060') -and $okArgs -eq '{"label":"alpha","count":3}' `

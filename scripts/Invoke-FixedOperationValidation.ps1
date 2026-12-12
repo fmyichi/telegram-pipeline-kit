@@ -39,7 +39,7 @@ function New-OpGitRepo([string]$Name) {
     $ErrorActionPreference = 'Continue'
     & git -C $p init | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
-    & git -C $p remote add origin 'https://github.com/example/kit-repo.git'
+    & git -C $p remote add origin 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git'
     if ($LASTEXITCODE -ne 0) { throw 'git remote failed' }
     $ErrorActionPreference = $prev
     return (Get-FinalizerNormalizedPath (Resolve-Path -LiteralPath $p).Path)
@@ -151,6 +151,13 @@ $script:GitHubResidentDispatchExecGateNotifyDryRun = $true
 $flagNotify = Invoke-GitHubResidentDispatchExecutionGateNotify -RepoRoot $flagRoot -JobId $flagPaper.JobId -ContentSha256 ('cd' * 32) -PaperText $flagPaper.Raw
 $flagOk = (-not [bool]$flagEl.Eligible -and [string]$flagEl.Reason -eq 'PUBLICATION_FLAG_INVALID' -and [string]$flagNotify.Reason -eq 'PUBLICATION_FLAG_INVALID' -and [string]$flagNotify.Output -notmatch 'APPROVAL_NOTIFY')
 Write-OpResult 'VAL_OP_AUTO_PUBLICATION_FLAG_INVALID' $flagOk ('el=' + [string]$flagEl.Reason + ' notify=' + [string]$flagNotify.Reason + ' out=' + [string]$flagNotify.Output)
+$holdPaper = New-OpPaper -JobId 'JOB-OP-HOLD-001' -Over @{ publication = 'hold' }
+$holdEl = Test-OpEligibility $flagRoot $holdPaper
+$holdFields = Test-FixedOperationPaperFields -Map $holdPaper.Map -RepoRoot $flagRoot
+$absentPaper = New-OpPaper -JobId 'JOB-OP-ABSENT-001' -Over @{}
+$absentFields = Test-FixedOperationPaperFields -Map $absentPaper.Map -RepoRoot $flagRoot
+$holdOk = ([bool]$holdEl.Eligible -and [string]$holdEl.Reason -eq '' -and [bool]$holdFields.Ok -and -not [bool]$holdFields.PublicationAuto -and [bool]$absentFields.Ok -and [bool]$absentFields.PublicationAuto)
+Write-OpResult 'VAL_OP_PUBLICATION_HOLD_AND_ABSENT' $holdOk ('hold=' + [string]$holdEl.Reason + '/' + [bool]$holdFields.PublicationAuto + ' absent=' + [bool]$absentFields.PublicationAuto)
 
 $modelRoot = New-OpGitRepo 'model'
 Write-OpCatalog $modelRoot (New-OpCatalogJson @($one))
@@ -170,7 +177,7 @@ function Invoke-OpRequest([string]$Root, [string]$Name, $OpArgs, [int]$TimeoutSe
         request_id = ('op' + [guid]::NewGuid().ToString('n'))
         correlation_id = [guid]::NewGuid().ToString('n')
         job_id = 'JOB-OP-EXEC-001'
-        repo = 'example/kit-repo'
+        repo = 'fmyichi/houdini-ue-vr-pipeline'
         workspace_root = (Get-FinalizerNormalizedPath $Root)
         params = @{ operation_name = $Name; args = $OpArgs }
     }
@@ -332,7 +339,7 @@ $state.jobs['JOB-OP-E2E-OK'] = @{ status = 'APPROVED'; decision = 'approve'; use
 Save-ApprovalState -Path (Get-ApprovalStatePath -Repo $e2e) -State $state
 Initialize-TypedBridgeSpool $e2e | Out-Null
 $decoy = Join-Path (Get-TypedBridgeRequestsDir -RepoRoot $e2e -Leaf 'pending') 'otherreq01.json'
-Write-OpUtf8 $decoy '{"schema_version":1,"request_id":"otherreq01","job_id":"JOB-OTHER-001","operation":"REPO_STATUS","operation_version":1,"repo":"example/kit-repo"}'
+Write-OpUtf8 $decoy '{"schema_version":1,"request_id":"otherreq01","job_id":"JOB-OTHER-001","operation":"REPO_STATUS","operation_version":1,"repo":"fmyichi/houdini-ue-vr-pipeline"}'
 $script:GitHubResidentDispatchLifecycleNotifyDryRun = $true
 $env:OP045_CASE = 'failed'
 Clear-SingleJobExecutionScope
@@ -368,7 +375,7 @@ $readyFull = Join-Path $e2e ($readyRel -replace '/', '\')
 $pathOk = (Test-FixedOperationPorcelainSet -RepoRoot $e2e -Expected @($reportRel, $readyRel))
 $readyText = ''
 if (Test-Path -LiteralPath $readyFull) { $readyText = [System.IO.File]::ReadAllText($readyFull) }
-$parsedReady = Parse-ReadyForFinalizeReport -ReportText $readyText -ExpectedJobId 'JOB-OP-E2E-OK' -ExpectedWorkspace $e2e -ExpectedRepo 'example/kit-repo'
+$parsedReady = Parse-ReadyForFinalizeReport -ReportText $readyText -ExpectedJobId 'JOB-OP-E2E-OK' -ExpectedWorkspace $e2e -ExpectedRepo 'fmyichi/houdini-ue-vr-pipeline'
 $allowCover = $false
 if ($parsedReady.Ok -and $null -ne $parsedReady.Data -and $parsedReady.Data.Contains('allow_paths')) {
     $hitDeliverable = $false
@@ -404,7 +411,7 @@ if ($okCaps.Count -eq 1) {
     }
     catch { $noticeKind = ''; $noticeText = '' }
 }
-$noticeOk = ($okCaps.Count -eq 1 -and $noticeKind -eq 'COMPLETED' -and $noticeText.Contains('Work finished; results parked. Next: local publish or discard (' + $recWhy + ').') -and $failCaps.Count -eq 0 -and -not (Test-Path -LiteralPath $failReady))
+$noticeOk = ($okCaps.Count -eq 1 -and $noticeKind -eq 'COMPLETED' -and $noticeText.Contains('Work finished; publishing automatically.') -and $failCaps.Count -eq 0 -and -not (Test-Path -LiteralPath $failReady))
 $decoyRemains = Test-Path -LiteralPath $decoy
 $e2eOk = ($intakeOk -and $failLife -eq 'FAILED' -and $failReason -eq 'fixture failed' -and -not (Test-Path -LiteralPath $failReport) -and $okLife -eq 'AWAITING_PUBLICATION_DECISION' -and $reportText -eq $expected -and $again -eq $expected -and $pathOk -and $decoyRemains -and $e2eNotify.Output -match 'demo-ok' -and $parsedReady.Ok -and $allowCover -and $fpOk -and $noticeOk)
 $e2eDetail = 'failLife=' + $failLife + ' failReason=' + $failReason + ' failRun=' + [string]$runFail.Status + '/' + [string]$runFail.Reason + ' okLife=' + $okLife + ' okRun=' + [string]$runOk.Status + '/' + [string]$runOk.Reason + ' paths=' + ($(if ($null -eq $porcelain) { 'null' } else { ($porcelain -join ',') })) + ' ready=' + $readyRel + ' rel=' + $recRel + ' why=' + $recWhy + ' parse=' + [string]$parsedReady.Reason + ' cover=' + $allowCover + ' fp=' + $fpOk + ' notice=' + $noticeKind + '/' + $okCaps.Count + ' decoy=' + $decoyRemains + ' reportMatch=' + ($reportText -eq $expected)
@@ -593,7 +600,7 @@ function New-OpPublishWork {
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'work init failed' }
     & git -C $work checkout -B main 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'branch failed' }
-    $githubUrl = 'https://github.com/example/kit-repo.git'
+    $githubUrl = 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git'
     & git -C $work remote add origin $githubUrl 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'remote failed' }
     $bareUrl = 'file:///' + (($bare -replace '\\', '/').TrimStart('/'))
@@ -648,13 +655,18 @@ $pubHeadPark = ([string](& git -C $pubWork rev-parse HEAD)).Trim().ToLowerInvari
 $ErrorActionPreference = $prevGit
 $pubAbsent = ($pubParkLife -eq 'AWAITING_PUBLICATION_DECISION' -and -not [string]::IsNullOrWhiteSpace($pubParkFp) -and $pubHeadPark -eq $pubFx.Head)
 $pubDecPath = Get-PublicationDecisionPath -RepoRoot $pubWork -JobId $pubJob
-$pubNoDec = -not (Test-Path -LiteralPath $pubDecPath)
+$pubDecObj = $null
+if (Test-Path -LiteralPath $pubDecPath) {
+    try { $pubDecObj = Get-Content -LiteralPath $pubDecPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $pubDecObj = $null }
+}
+$pubSource = ''
+if ($null -ne $pubDecObj -and $null -ne $pubDecObj.PSObject.Properties['decision_source']) { $pubSource = [string]$pubDecObj.decision_source }
 $pubCapPath = Join-Path $pubWork ('.pipeline-local\github-resident-dispatch\park-notice-' + $pubJob + '.capture.json')
 $pubNotice = ''
 if (Test-Path -LiteralPath $pubCapPath) {
     try { $pubNotice = [string]((Get-Content -LiteralPath $pubCapPath -Raw -Encoding UTF8 | ConvertFrom-Json).text) } catch { $pubNotice = '' }
 }
-$pubManual = $pubNotice.Contains('Work finished; results parked. Next: local publish or discard (')
+$pubAutoNotice = $pubNotice.Contains('Work finished; publishing automatically.')
 $pubReadyRel = Get-JobPostApprovalReadyReportRel -JobId $pubJob
 $script:JobPostApprovalCanonicalTipOverride = $pubFx.Head
 $prevTel = $env:FINALIZER_TEST_TELEGRAM_FAIL
@@ -680,7 +692,7 @@ foreach ($w in $pubWant) {
     foreach ($n in @($pubNames)) { if ($n -eq $w) { $hit = $true } }
     if (-not $hit) { $pubSet = $false }
 }
-$pubOk = ($pubAbsent -and $pubNoDec -and $pubManual -and $pubLife -eq 'VERIFIED' -and $pubCommit.Trim().ToLowerInvariant() -eq $pubHeadNow -and $pubHeadNow -ne $pubFx.Head -and $pubSet)
+$pubOk = ($pubAbsent -and $pubSource -eq 'auto' -and $pubAutoNotice -and $pubLife -eq 'VERIFIED' -and $pubCommit.Trim().ToLowerInvariant() -eq $pubHeadNow -and $pubHeadNow -ne $pubFx.Head -and $pubSet)
 $pubDetail = 'absent=' + $pubAbsent + ' parkLife=' + $pubParkLife + ' park=' + [string]$pubPark.Status + '/' + [string]$pubPark.Reason + ' run=' + [string]$pubRun.Status + '/' + [string]$pubRun.Reason + ' life=' + $pubLife + ' commit=' + $pubCommit + ' names=' + ($pubNames -join ',')
 Write-OpResult 'VAL_OP_PUBLICATION_E2E' $pubOk $pubDetail
 

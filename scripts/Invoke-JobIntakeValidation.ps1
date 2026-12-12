@@ -877,7 +877,7 @@ YAML list is non-canonical.
         $wakeObj = Get-Content -LiteralPath $wakePath -Raw -Encoding UTF8 | ConvertFrom-Json
         Remove-Item -LiteralPath $wakePath -Force -ErrorAction SilentlyContinue
     }
-    if ($hintDef.Ok -and $null -ne $wakeObj -and [string]$wakeObj.repo -eq 'example/kit-repo') {
+    if ($hintDef.Ok -and $null -ne $wakeObj -and [string]$wakeObj.repo -eq 'fmyichi/houdini-ue-vr-pipeline') {
         Write-Val 'VAL_BIND_DEFAULT=PASS'
     }
     else {
@@ -889,7 +889,7 @@ YAML list is non-canonical.
     New-Item -ItemType Directory -Force -Path $vfCfgDir | Out-Null
     $vfCfg = Join-Path $vfCfgDir 'repo-binding.json'
     $utf8nb = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($vfCfg, ((@{ repo = 'example/VirtualFactory58'; bound_at_utc = '2026-11-12T00:00:00Z'; bound_by = 'fixture' } | ConvertTo-Json -Compress) + "`n"), $utf8nb)
+    [System.IO.File]::WriteAllText($vfCfg, ((@{ repo = 'fmyichi/VirtualFactory58'; bound_at_utc = '2026-11-12T00:00:00Z'; bound_by = 'fixture' } | ConvertTo-Json -Compress) + "`n"), $utf8nb)
     $env:PIPELINE_REPO_BINDING_PATH = $vfCfg
     Clear-PipelineRepoBindingCache
     $idMis = Test-JobIntakeRepoIdentity -RepoRoot $main
@@ -1460,12 +1460,18 @@ function Test-PubIntake([string]$JobId, [string]$Type, [string]$Publication) {
 }
 $pubAgent = Test-PubIntake 'JOB-INTAKE-PUB-AUTO' 'agent_task_poc' 'auto'
 $pubBad = Test-PubIntake 'JOB-INTAKE-PUB-BAD' 'agent_task_poc' 'manual'
+$pubBogus = Test-PubIntake 'JOB-INTAKE-PUB-BOGUS' 'agent_task_poc' 'bogus'
+$pubHold = Test-PubIntake 'JOB-INTAKE-PUB-HOLD' 'agent_task_poc' 'hold'
+$pubAbsent = Test-PubIntake 'JOB-INTAKE-PUB-ABSENT' 'agent_task_poc' ''
 $pubImpl = Test-PubIntake 'JOB-INTAKE-PUB-IMPL' 'implementation_poc' 'auto'
-if ([bool]$pubAgent.Eligible -and [string]$pubAgent.Reason -eq '' -and -not [bool]$pubBad.Eligible -and [string]$pubBad.Reason -eq 'PUBLICATION_VALUE_INVALID' -and [bool]$pubImpl.Eligible) {
+if ([bool]$pubAgent.Eligible -and [string]$pubAgent.Reason -eq '' -and -not [bool]$pubBad.Eligible -and [string]$pubBad.Reason -eq 'PUBLICATION_VALUE_INVALID' -and [bool]$pubImpl.Eligible `
+        -and -not [bool]$pubBogus.Eligible -and [string]$pubBogus.Reason -eq 'PUBLICATION_VALUE_INVALID' `
+        -and [bool]$pubHold.Eligible -and [string]$pubHold.Reason -eq '' `
+        -and [bool]$pubAbsent.Eligible -and [string]$pubAbsent.Reason -eq '') {
     Write-Val 'VAL_PUBLICATION_INTAKE=PASS'
 }
 else {
-    Write-Val ("VAL_PUBLICATION_INTAKE=FAIL agent={0}/{1} bad={2}/{3} impl={4}/{5}" -f [bool]$pubAgent.Eligible, [string]$pubAgent.Reason, [bool]$pubBad.Eligible, [string]$pubBad.Reason, [bool]$pubImpl.Eligible, [string]$pubImpl.Reason)
+    Write-Val ("VAL_PUBLICATION_INTAKE=FAIL agent={0}/{1} bad={2}/{3} impl={4}/{5} bogus={6}/{7} hold={8}/{9} absent={10}/{11}" -f [bool]$pubAgent.Eligible, [string]$pubAgent.Reason, [bool]$pubBad.Eligible, [string]$pubBad.Reason, [bool]$pubImpl.Eligible, [string]$pubImpl.Reason, [bool]$pubBogus.Eligible, [string]$pubBogus.Reason, [bool]$pubHold.Eligible, [string]$pubHold.Reason, [bool]$pubAbsent.Eligible, [string]$pubAbsent.Reason)
     $fail++
 }
 

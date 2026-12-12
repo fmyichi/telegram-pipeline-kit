@@ -239,7 +239,7 @@ Set-Content -LiteralPath (Join-Path $fx 'README.md') -Value "fixture`n" -Encodin
 $null = & git -c ("safe.directory={0}" -f $safe) -C $fx add README.md 2>&1
 $null = & git -c ("safe.directory={0}" -f $safe) -C $fx -c user.email='t@t' -c user.name='t' commit -m 'base' 2>&1
 $baseSha = ((& git -c ("safe.directory={0}" -f $safe) -C $fx rev-parse HEAD 2>&1) | Out-String).Trim()
-$null = & git -c ("safe.directory={0}" -f $safe) -C $fx remote add origin 'https://github.com/example/kit-repo.git' 2>&1
+$null = & git -c ("safe.directory={0}" -f $safe) -C $fx remote add origin 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git' 2>&1
 $null = & git -c ("safe.directory={0}" -f $safe) -C $fx update-ref refs/remotes/origin/main $baseSha 2>&1
 $ErrorActionPreference = $prevEap
 if ($baseSha -notmatch '^[0-9a-f]{40}$') { throw ("FIXTURE_BASE_SHA_BAD [{0}]" -f $baseSha) }
@@ -308,26 +308,30 @@ try {
     Write-TypedOk -RepoRoot $fx -Rid $typed1
     Set-FxApproval -RepoRoot $fx -JobId $job1 -Sha $sha1
     $script:MockApplyCount = 0
-    # DISPATCH-027: READY + scope OK parks; Telegram approval alone never starts the Runner.
+    # DISPATCH-076: the first cycle parks and writes the auto decision. The second cycle starts the Runner.
     $r1p = Invoke-JobPostApprovalContinuationCycle -RepoRoot $fx
-    $r1p2 = Invoke-JobPostApprovalContinuationCycle -RepoRoot $fx
     $rec1p = Read-JobIntakeJobRecord -RepoRoot $fx -JobId $job1
-    if ($r1p.Status -eq 'PARKED' -and $r1p.Reason -eq 'PUBLICATION_NOT_DECIDED' -and $script:MockApplyCount -eq 0 `
+    $dec1p = Read-PublicationDecisionRecord -RepoRoot $fx -JobId $job1
+    $src1p = ''
+    if ($null -ne $dec1p) { $src1p = (Get-PublicationDecisionProp $dec1p 'decision_source') }
+    $r1p2 = Invoke-JobPostApprovalContinuationCycle -RepoRoot $fx
+    if ($r1p.Status -eq 'PARKED' -and $r1p.Reason -eq 'PUBLICATION_NOT_DECIDED' -and $script:MockApplyCount -eq 1 `
             -and (Get-JobIntakeRecProp $rec1p 'lifecycle') -eq 'AWAITING_PUBLICATION_DECISION' `
             -and -not [string]::IsNullOrWhiteSpace([string](Get-JobIntakeRecProp $rec1p 'post_approval_ready_fingerprint')) `
             -and -not (Test-JobPostApprovalBool (Get-JobIntakeRecProp $rec1p 'post_approval_runner_started')) `
-            -and $r1p2.Status -ne 'VERIFIED') {
+            -and $src1p -eq 'auto' -and $r1p2.Status -eq 'VERIFIED') {
         Write-Val 'VAL_PUBSEP_PARK=PASS'
     }
     else {
-        Write-Val ("VAL_PUBSEP_PARK=FAIL status={0} reason={1} life={2} apply={3} again={4}" -f `
-                $r1p.Status, $r1p.Reason, (Get-JobIntakeRecProp $rec1p 'lifecycle'), $script:MockApplyCount, $r1p2.Status)
+        Write-Val ("VAL_PUBSEP_PARK=FAIL status={0} reason={1} life={2} apply={3} again={4} source={5}" -f `
+                $r1p.Status, $r1p.Reason, (Get-JobIntakeRecProp $rec1p 'lifecycle'), $script:MockApplyCount, $r1p2.Status, $src1p)
         $fail++
     }
     $r1 = Invoke-FxPublishCycle -RepoRoot $fx -JobId $job1
     $rec1 = Read-JobIntakeJobRecord -RepoRoot $fx -JobId $job1
     $life1 = Get-JobIntakeRecProp $rec1 'lifecycle'
-    if ($r1.Status -eq 'VERIFIED' -and $life1 -eq 'VERIFIED' -and $script:MockApplyCount -eq 1 `
+    # The second cycle above already verified this job, so the publish helper finds nothing left to run.
+    if ($r1.Status -eq 'IDLE' -and $life1 -eq 'VERIFIED' -and $script:MockApplyCount -eq 1 `
             -and (Test-JobPostApprovalBool (Get-JobIntakeRecProp $rec1 'post_approval_runner_started'))) {
         Write-Val 'VAL_AWAITING_TO_APPROVED_RUNNER=PASS'
     }
@@ -774,7 +778,8 @@ try {
     $jobS2 = 'JOB-POST-APPR-VAL-STALESTAY-001'
     $ridS2 = 'intake-stalestay01'
     $typedS2 = Get-JobLifecycleContinuationTypedRequestId $ridS2
-    $shaS2 = New-FxJobMd -InboxDir $fxInbox -JobId $jobS2
+    # DISPATCH-076: hold keeps this leftover fixture parked so a later cycle does not auto-publish it.
+    $shaS2 = New-FxJobMd -InboxDir $fxInbox -JobId $jobS2 -Publication 'hold'
     Save-JobIntakeJobRecord -RepoRoot $fx -JobId $jobS2 -Rec (New-StickyStaleRunnerRec -JobId $jobS2 -Rid $ridS2 -TypedRid $typedS2 -Sha $shaS2 -BaseSha $baseSha)
     Write-AgentOk -RepoRoot $fx -Rid $ridS2 -JobId $jobS2 -Paths @('docs/fixtures/job-intake/smoke.md')
     Write-TypedOk -RepoRoot $fx -Rid $typedS2
@@ -1309,7 +1314,7 @@ try {
     New-Item -ItemType Directory -Force -Path $bindCfgDir | Out-Null
     $vfBind = Join-Path $bindCfgDir 'repo-binding.json'
     $utf8nb = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($vfBind, ((@{ repo = 'example/VirtualFactory58'; bound_at_utc = '2026-11-12T00:00:00Z'; bound_by = 'fixture' } | ConvertTo-Json -Compress) + "`n"), $utf8nb)
+    [System.IO.File]::WriteAllText($vfBind, ((@{ repo = 'fmyichi/VirtualFactory58'; bound_at_utc = '2026-11-12T00:00:00Z'; bound_by = 'fixture' } | ConvertTo-Json -Compress) + "`n"), $utf8nb)
     $env:PIPELINE_REPO_BINDING_PATH = $vfBind
     Clear-PipelineRepoBindingCache
     $rb = Resolve-JobPostApprovalContinuationExpectedRepo -RepoRoot $main
@@ -1322,7 +1327,7 @@ try {
         'schema_version: 1'
         'status: READY_FOR_FINALIZE'
         'job_id: JOB-PAC-BIND-MISMATCH'
-        'repo: example/kit-repo'
+        'repo: fmyichi/houdini-ue-vr-pipeline'
         ('workspace_root: "{0}"' -f (($main -replace '\\', '/')))
         'expected_branch: main'
         'commit_message: "x"'
@@ -1334,7 +1339,7 @@ try {
     $parsedMis = Parse-ReadyForFinalizeReport -ReportText $readyTxt `
         -ExpectedJobId 'JOB-PAC-BIND-MISMATCH' -ExpectedWorkspace $main `
         -ExpectedRepo ([string]$rb.Repo)
-    if ($rb.Ok -and $rb.Repo -eq 'example/VirtualFactory58' `
+    if ($rb.Ok -and $rb.Repo -eq 'fmyichi/VirtualFactory58' `
             -and -not $parsedMis.Ok -and $parsedMis.Reason -eq 'REPO_MISMATCH') {
         Write-Val 'VAL_BIND_MISMATCH_PAC=PASS'
     }
@@ -1354,11 +1359,11 @@ try {
     Set-Content -LiteralPath (Join-Path $vfProjRoot 'README.md') -Value "vf`n" -Encoding UTF8
     $null = & git -C $vfProjRoot add -- README.md 2>&1
     $null = & git -C $vfProjRoot commit -m 'vf' 2>&1
-    $null = & git -C $vfProjRoot remote add origin 'https://github.com/example/VirtualFactory58.git' 2>&1
+    $null = & git -C $vfProjRoot remote add origin 'https://github.com/fmyichi/VirtualFactory58.git' 2>&1
     $ErrorActionPreference = $prevEapP
     $proj = Get-ServedRepoProjectIdentity -RepoRoot $vfProjRoot
     $apprTxt = Build-ApprovalRequestText -JobId 'JOB-FMT-BOUND' -Summary 'Fixture bound project line.' -Project $proj
-    if ($proj -eq 'example/VirtualFactory58' -and $apprTxt -match '(?m)^Project: example/VirtualFactory58\s*$') {
+    if ($proj -eq 'fmyichi/VirtualFactory58' -and $apprTxt -match '(?m)^Project: fmyichi/VirtualFactory58\s*$') {
         Write-Val 'VAL_FMT_PROJECT_BOUND=PASS'
     }
     else {
@@ -1385,14 +1390,14 @@ try {
         return $d
     }
     $projCases = @(
-        @{ Name = 'HTTPS_GIT'; Url = 'https://github.com/example/served-repo.git'; Expect = 'example/served-repo' }
-        @{ Name = 'HTTPS_NOGIT'; Url = 'https://github.com/example/served-repo'; Expect = 'example/served-repo' }
-        @{ Name = 'SSH_GIT'; Url = 'git@github.com:example/served-repo.git'; Expect = 'example/served-repo' }
+        @{ Name = 'HTTPS_GIT'; Url = 'https://github.com/fmyichi/TelegramTest.git'; Expect = 'fmyichi/TelegramTest' }
+        @{ Name = 'HTTPS_NOGIT'; Url = 'https://github.com/fmyichi/TelegramTest'; Expect = 'fmyichi/TelegramTest' }
+        @{ Name = 'SSH_GIT'; Url = 'git@github.com:fmyichi/TelegramTest.git'; Expect = 'fmyichi/TelegramTest' }
         @{ Name = 'ENDS_G_GIT'; Url = 'https://github.com/synthowner/RepoEndingG.git'; Expect = 'synthowner/RepoEndingG' }
         @{ Name = 'ENDS_G_NOGIT'; Url = 'https://github.com/synthowner/RepoEndingG'; Expect = 'synthowner/RepoEndingG' }
         @{ Name = 'ENDS_I_GIT'; Url = 'https://github.com/synthowner/RepoEndingI.git'; Expect = 'synthowner/RepoEndingI' }
         @{ Name = 'ENDS_I_NOGIT'; Url = 'https://github.com/synthowner/RepoEndingI'; Expect = 'synthowner/RepoEndingI' }
-        @{ Name = 'REGRESSION_PIPELINE'; Url = 'https://github.com/example/kit-repo.git'; Expect = 'example/kit-repo' }
+        @{ Name = 'REGRESSION_PIPELINE'; Url = 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git'; Expect = 'fmyichi/houdini-ue-vr-pipeline' }
     )
     foreach ($c in $projCases) {
         $repoDir = New-ProjectIdentityParseRepo -DirName $c.Name -RemoteUrl $c.Url
@@ -1536,14 +1541,89 @@ try {
     $rAbs2 = Invoke-JobPostApprovalContinuationForJob -RepoRoot $fx -JobId $jobAbsent `
         -Rec (Read-JobIntakeJobRecord -RepoRoot $fx -JobId $jobAbsent)
     $lifeAbs = [string](Get-JobIntakeRecProp (Read-JobIntakeJobRecord -RepoRoot $fx -JobId $jobAbsent) 'lifecycle')
-    $decAbs = Test-Path -LiteralPath (Get-PublicationDecisionPath -RepoRoot $fx -JobId $jobAbsent)
-    if ($rAbs1.Status -eq 'PARKED' -and $rAbs1.Reason -eq 'PUBLICATION_NOT_DECIDED' -and $rAbs2.Status -eq 'PARKED' `
-            -and $lifeAbs -eq 'AWAITING_PUBLICATION_DECISION' -and -not $decAbs -and $script:MockApplyCount -eq $beforeAbsent) {
-        Write-Val 'VAL_AGENT_PUBLICATION_ABSENT_PARKS=PASS'
+    $decAbs = Read-PublicationDecisionRecord -RepoRoot $fx -JobId $jobAbsent
+    $srcAbs = ''
+    if ($null -ne $decAbs) { $srcAbs = (Get-PublicationDecisionProp $decAbs 'decision_source') }
+    $fpAbs = [string](Get-JobIntakeRecProp (Read-JobIntakeJobRecord -RepoRoot $fx -JobId $jobAbsent) 'post_approval_ready_fingerprint')
+    $authAbs = Test-PublicationDecisionAuthorization -RepoRoot $fx -JobId $jobAbsent -ReadyFingerprint $fpAbs -LiveJobSha256 $shaAbsent
+    if ($rAbs1.Status -eq 'PARKED' -and $rAbs1.Reason -eq 'PUBLICATION_NOT_DECIDED' -and $srcAbs -eq 'auto' -and [bool]$authAbs.Ok `
+            -and $rAbs2.Status -eq 'VERIFIED' -and $lifeAbs -eq 'VERIFIED' -and $script:MockApplyCount -eq ($beforeAbsent + 1)) {
+        Write-Val 'VAL_AGENT_PUBLICATION_ABSENT_AUTO=PASS'
     }
     else {
-        Write-Val ("VAL_AGENT_PUBLICATION_ABSENT_PARKS=FAIL s1={0}/{1} s2={2} life={3} dec={4} apply={5}" -f `
-                $rAbs1.Status, $rAbs1.Reason, $rAbs2.Status, $lifeAbs, $decAbs, $script:MockApplyCount)
+        Write-Val ("VAL_AGENT_PUBLICATION_ABSENT_AUTO=FAIL s1={0}/{1} s2={2} life={3} source={4} auth={5} apply={6}" -f `
+                $rAbs1.Status, $rAbs1.Reason, $rAbs2.Status, $lifeAbs, $srcAbs, [bool]$authAbs.Ok, $script:MockApplyCount)
+        $fail++
+    }
+
+    $jobHold = 'JOB-POST-APPR-VAL-HOLD-001'
+    $ridHold = 'intake-posthold01'
+    $typedHold = Get-JobLifecycleContinuationTypedRequestId $ridHold
+    $shaHold = New-FxJobMd -InboxDir $fxInbox -JobId $jobHold -Type 'agent_task_poc' -Publication 'hold'
+    Save-JobIntakeJobRecord -RepoRoot $fx -JobId $jobHold -Rec (New-AwaitRec -JobId $jobHold -Rid $ridHold -TypedRid $typedHold -Sha $shaHold -BaseSha $baseSha)
+    Write-AgentOk -RepoRoot $fx -Rid $ridHold -JobId $jobHold -Paths @('docs/fixtures/job-intake/smoke.md')
+    Write-TypedOk -RepoRoot $fx -Rid $typedHold
+    Set-FxApproval -RepoRoot $fx -JobId $jobHold -Sha $shaHold
+    $beforeHold = $script:MockApplyCount
+    $rHold1 = Invoke-JobPostApprovalContinuationForJob -RepoRoot $fx -JobId $jobHold `
+        -Rec (Read-JobIntakeJobRecord -RepoRoot $fx -JobId $jobHold)
+    $rHold2 = Invoke-JobPostApprovalContinuationForJob -RepoRoot $fx -JobId $jobHold `
+        -Rec (Read-JobIntakeJobRecord -RepoRoot $fx -JobId $jobHold)
+    $lifeHold = [string](Get-JobIntakeRecProp (Read-JobIntakeJobRecord -RepoRoot $fx -JobId $jobHold) 'lifecycle')
+    $decHold = Test-Path -LiteralPath (Get-PublicationDecisionPath -RepoRoot $fx -JobId $jobHold)
+    $holdDir = Join-Path $fx '.pipeline-local\github-resident-dispatch'
+    if (Get-Command Get-GitHubResidentDispatchDir -ErrorAction SilentlyContinue) {
+        $holdDir = Get-GitHubResidentDispatchDir -RepoRoot $fx
+    }
+    $holdNotice = ''
+    foreach ($holdName in @('park-notice-' + $jobHold + '.capture.json', 'COMPLETED-' + $jobHold + '.json')) {
+        $holdCap = Join-Path $holdDir $holdName
+        if (Test-Path -LiteralPath $holdCap) {
+            try { $holdNotice = [string]((Get-Content -LiteralPath $holdCap -Raw -Encoding UTF8 | ConvertFrom-Json).text) } catch { $holdNotice = '' }
+            if (-not [string]::IsNullOrWhiteSpace($holdNotice)) { break }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($holdNotice)) {
+        $holdLog = Join-Path $holdDir 'logs\resident-dispatch.log'
+        if (Test-Path -LiteralPath $holdLog) {
+            $holdNotice = [string](Get-Content -LiteralPath $holdLog -Raw -Encoding UTF8)
+        }
+    }
+    if ($rHold1.Status -eq 'PARKED' -and $rHold1.Reason -eq 'PUBLICATION_NOT_DECIDED' -and $rHold2.Status -eq 'PARKED' `
+            -and $lifeHold -eq 'AWAITING_PUBLICATION_DECISION' -and -not $decHold -and $script:MockApplyCount -eq $beforeHold `
+            -and $holdNotice.Contains('Work finished; results parked by the paper (publication: hold). Next: local publish or discard.')) {
+        Write-Val 'VAL_AGENT_PUBLICATION_HOLD_PARKS=PASS'
+    }
+    else {
+        Write-Val ("VAL_AGENT_PUBLICATION_HOLD_PARKS=FAIL s1={0}/{1} s2={2} life={3} dec={4} apply={5} notice={6}" -f `
+                $rHold1.Status, $rHold1.Reason, $rHold2.Status, $lifeHold, $decHold, $script:MockApplyCount, $holdNotice)
+        $fail++
+    }
+
+    # DISPATCH-076 (f): generic approval summary. hold is accepted and not auto; an absent field is auto; bogus is refused.
+    $script:GitHubResidentDispatchExecGateNotifyDryRun = $true
+    function Invoke-FxSummaryNotify([string]$JobId, [string]$Publication) {
+        $sha = New-FxJobMd -InboxDir $fxInbox -JobId $JobId -Type 'agent_task_poc' -Publication $Publication
+        $paperPath = Join-Path $fxInbox ($JobId + '.md')
+        $paper = [System.IO.File]::ReadAllText($paperPath)
+        $live = Get-LiveJobInboxSha256 -RepoRoot $fx -JobId $JobId
+        $useSha = $sha
+        if ($live.Ok) { $useSha = [string]$live.Sha256 }
+        return (Invoke-GitHubResidentDispatchExecutionGateNotify -RepoRoot $fx -JobId $JobId -ContentSha256 $useSha -PaperText $paper)
+    }
+    $nFHold = Invoke-FxSummaryNotify 'JOB-POST-APPR-VAL-SUM-HOLD' 'hold'
+    $nFAbs = Invoke-FxSummaryNotify 'JOB-POST-APPR-VAL-SUM-ABSENT' ''
+    $nFBad = Invoke-FxSummaryNotify 'JOB-POST-APPR-VAL-SUM-BOGUS' 'bogus'
+    $holdText = [string]$nFHold.Output
+    $absText = [string]$nFAbs.Output
+    if ([string]$nFHold.Reason -eq 'APPROVAL_NOTIFY_DRY_RUN' -and $holdText.Contains('Results are parked for a local publish decision.') `
+            -and -not $holdText.Contains('Publication is automatic; this approval covers it.') `
+            -and [string]$nFAbs.Reason -eq 'APPROVAL_NOTIFY_DRY_RUN' -and $absText.Contains('Publication is automatic; this approval covers it.') `
+            -and [string]$nFBad.Reason -eq 'PUBLICATION_VALUE_INVALID' -and [string]$nFBad.Output -notmatch 'APPROVAL_NOTIFY') {
+        Write-Val 'VAL_AGENT_APPROVAL_SUMMARY_PUBLICATION=PASS'
+    }
+    else {
+        Write-Val ("VAL_AGENT_APPROVAL_SUMMARY_PUBLICATION=FAIL hold={0} absent={1} bogus={2}" -f $nFHold.Reason, $nFAbs.Reason, $nFBad.Reason)
         $fail++
     }
 

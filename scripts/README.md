@@ -9,8 +9,8 @@ You normally touch only a few entry points:
 | File | What it is for |
 |------|----------------|
 | `Show-PipelineSwitch.ps1` | The Pipeline Switch window: start and stop the dispatcher, and see which PC holds the seat. This is the one window you operate by hand. |
-| `Publish-GitHubResidentReadyJob.ps1` | Publish a finished job that is waiting for your decision. Run it on this PC, with `-RepoRoot` set to the clone and the job id. |
-| `Discard-GitHubResidentReadyJob.ps1` | Discard a finished job that is waiting for your decision. Run it on this PC, with `-RepoRoot` set to the clone and `-JobId` set to the job id. |
+| `Publish-GitHubResidentReadyJob.ps1` | Publish a finished job whose paper declared `publication: hold`, which is waiting for your decision. Run it on this PC, with `-RepoRoot` set to the clone and the job id. |
+| `Discard-GitHubResidentReadyJob.ps1` | Discard a finished job whose paper declared `publication: hold`, which is waiting for your decision. Run it on this PC, with `-RepoRoot` set to the clone and `-JobId` set to the job id. |
 | `New-PipelineInstallationIdentity.ps1` | Setup: creates this clone's installation identity. Used once, from SETUP. |
 | `Register-PipelineInstallation.ps1` | Setup: registers this clone with the Pipeline Switch. Used once, from SETUP. |
 | `Start-PipelineSwitch.cmd` | Starts the Pipeline Switch window. |

@@ -284,12 +284,15 @@ function Test-FixedOperationPaperFields {
     }
     $pathChk = Test-FixedOperationReportPath -RepoRoot $RepoRoot -Paths $paths
     if (-not $pathChk.Ok) { return [pscustomobject]@{ Ok = $false; Reason = [string]$pathChk.Reason; Eligible = $false } }
-    $publicationAuto = $false
+    $publicationAuto = $true
     if ($Map.ContainsKey('publication')) {
-        if ([string]$Map['publication'] -cne 'auto') {
+        $pubValue = [string]$Map['publication']
+        if ($pubValue -ceq 'hold') {
+            $publicationAuto = $false
+        }
+        elseif ($pubValue -cne 'auto') {
             return [pscustomobject]@{ Ok = $false; Reason = 'PUBLICATION_FLAG_INVALID'; Eligible = $false }
         }
-        $publicationAuto = $true
     }
     return [pscustomobject]@{ Ok = $true; Reason = ''; Eligible = $true; Operation = $opName; OperationArgsRaw = $argsRaw; Args = $argMap; AllowPaths = ,[string]$pathChk.Path; PreferredAdapter = $pref; PublicationAuto = $publicationAuto }
 }

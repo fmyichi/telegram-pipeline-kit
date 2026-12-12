@@ -8,8 +8,9 @@ planning and checking.
 
 - **Owner.** The human. Talks to the director,
   approves jobs on Telegram, and makes the final
-  decisions, including whether a finished job's
-  result is published.
+  decisions. A finished job's result is published
+  automatically, unless its paper held it back
+  for the owner's decision.
 - **Director (alpha).** The owner's AI partner.
   Turns requests into job papers, issues them to
   the repository, reads the reports that come
@@ -26,8 +27,10 @@ planning and checking.
   `scripts/` that runs on the owner's PC. It polls
   the served repository, and for each new job paper
   asks the owner for approval on Telegram. After
-  approval it runs the job, parks the result, and
-  finalizes it into the repository as a report.
+  approval it runs the job, publishes the result
+  into the repository — or parks it on the PC,
+  when the paper declares `publication: hold` —
+  and finalizes it.
 - **Local agent (gamma).** The AI on the owner's
   PC that carries out agent jobs. It works with
   file tools only and has no shell. See
@@ -68,11 +71,13 @@ planning and checking.
      in the paper together with its SHA-256. The
      executor re-checks the hash before running;
      a mismatch means the job does not run.
-5. The result is parked. Publication — committing
+5. Publication — committing
    the report and deliverables into the repository
-   — happens when the owner publishes it from the
-   PC, or automatically when the paper declares
-   `publication: auto`.
+   — happens automatically. Only a paper that
+   declares `publication: hold` parks its result
+   — keeps it on the PC, out of the repository —
+   to wait for the owner to publish or discard it
+   from the PC.
 6. The director reads the report and checks it
    against the paper before proposing anything
    further.
