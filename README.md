@@ -6,6 +6,15 @@ approve them on Telegram before anything runs.
 **New here?** Follow the illustrated quickstart:
 https://front-mission.net/quickstart/
 
+**Current limitation — please read this first.**
+Jobs that work on files outside the repository
+can target only one registered folder, and the
+setup registers a single new, dedicated folder.
+That means a job about an existing project
+elsewhere on your PC cannot be sent yet.
+Registering several project folders, by name,
+is the next fix, and it is in progress.
+
 **Free — and complete as released.** This kit
 is free under the MIT license. This public
 edition is the initial release: it is complete
