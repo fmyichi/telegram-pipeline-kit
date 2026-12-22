@@ -10,7 +10,8 @@ planning and checking.
   approves jobs on Telegram, and makes the final
   decisions. A finished job's result is published
   automatically, unless its paper held it back
-  for the owner's decision.
+  for the owner's Publish or Discard decision,
+  made on Telegram.
 - **Director (alpha).** The owner's AI partner.
   Turns requests into job papers, issues them to
   the repository, reads the reports that come
@@ -29,8 +30,11 @@ planning and checking.
   asks the owner for approval on Telegram. After
   approval it runs the job, publishes the result
   into the repository — or parks it on the PC,
-  when the paper declares `publication: hold` —
-  and finalizes it.
+  when the paper declares `publication: hold`,
+  until the owner taps Publish or Discard on
+  the Telegram Release decision notice (the PC
+  Publish / Discard scripts are an alternative)
+  — and finalizes it.
 - **Local agent (gamma).** The AI on the owner's
   PC that carries out agent jobs. It works with
   file tools only and has no shell. See
@@ -44,12 +48,26 @@ planning and checking.
   Only operations registered here can ever run as
   commands. Registration is done by the owner, on
   the PC, never by a job paper.
-- **External workspace.** A folder on the PC,
-  registered in `.pipeline-local/external-workspace.json`,
+- **External workspaces.** Folders on the PC
   that jobs may read and write under declared
-  paths. For jobs that use the workspace, files
-  listed as protected are hashed before and
-  after the job; a change stops the job.
+  paths. Several can be registered, each under
+  a name, in `workspaces.json` in the Switch
+  home (the Pipeline Switch folder, separate
+  from the clone); registration is done on the
+  PC with `scripts/Register-PipelineWorkspace.ps1`,
+  never by a job paper. A paper names its
+  workspace in the `external_workspace` field:
+  with one workspace registered the field may
+  be omitted, with several it must name one —
+  an unnamed paper is refused as ambiguous
+  (`EXTERNAL_WORKSPACE_AMBIGUOUS`) and an
+  unknown name is refused
+  (`EXTERNAL_WORKSPACE_UNKNOWN`). Registered
+  roots must not overlap each other or a
+  registered clone. For jobs that use a
+  workspace, files listed as protected are
+  hashed before and after the job; a change
+  stops the job.
 
 ## How a job flows
 
@@ -76,8 +94,10 @@ planning and checking.
    — happens automatically. Only a paper that
    declares `publication: hold` parks its result
    — keeps it on the PC, out of the repository —
-   to wait for the owner to publish or discard it
-   from the PC.
+   to wait for the owner to publish or discard
+   it: normally by tapping Publish or Discard
+   on the Telegram Release decision notice, or
+   with the Publish / Discard scripts at the PC.
 6. The director reads the report and checks it
    against the paper before proposing anything
    further.
@@ -98,9 +118,10 @@ planning and checking.
   repository, a paper, a report or a log.
 - Local state (`.pipeline-local/`) is never
   committed. It holds the installation identity,
-  the repository binding, the catalog, the
-  workspace registration and publication
-  decisions.
+  the repository binding, the catalog and
+  publication decisions. The workspace
+  registrations live in the Switch home
+  (`workspaces.json`), also never committed.
 - A job that cannot proceed inside its paper's
   boundaries stops and reports why. It does not
   improvise, and it does not widen its own
@@ -120,7 +141,10 @@ seat and the handover never happens.
 ## Where things live
 
 - Papers: `jobs/inbox/<job_id>.md`
-- Reports: `docs/job-reports/<job_id>.md`
+- Reports: the path the paper declares in
+  `intake_allow_paths`. For an external-workspace
+  job that is its single report file under
+  `docs/reports/<workspace-name>/`.
 - Contracts for each job family: `contracts/`
 - Mechanism: `scripts/`
 - Local state (not committed): `.pipeline-local/`

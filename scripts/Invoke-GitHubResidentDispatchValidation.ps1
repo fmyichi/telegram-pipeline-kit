@@ -3243,6 +3243,58 @@ try {
         $fail++
     }
 
+    # VAL_FF_OWNED_READY (DISPATCH-082): a live READY's deliverables are not FOREIGN_DIRT
+    Clear-FxFfIdleState -Root $fxRoot
+    $ffOwn = Set-FxOriginAheadOfHead -Root $fxRoot -JobId 'JOB-RESIDENT-FF-OWN-001' `
+        -Allow 'docs/fixtures/resident/ff-own-tip.md' -Msg 'ff owned tip'
+    $ownDeliv = 'docs/fixtures/resident/ff-owned-deliverable.md'
+    $ownReady = 'docs/reports/ff-owned-ready.md'
+    $ownDelivFull = Join-Path $fxRoot ($ownDeliv -replace '/', '\')
+    $ownReadyFull = Join-Path $fxRoot ($ownReady -replace '/', '\')
+    New-Item -ItemType Directory -Force -Path (Split-Path $ownDelivFull) | Out-Null
+    New-Item -ItemType Directory -Force -Path (Split-Path $ownReadyFull) | Out-Null
+    $ownBody = [byte[]][char[]]"owned-deliverable`n"
+    [IO.File]::WriteAllBytes($ownDelivFull, $ownBody)
+    [IO.File]::WriteAllBytes($ownReadyFull, ([byte[]][char[]]"owned-ready`n"))
+    $ownBefore = [IO.File]::ReadAllBytes($ownDelivFull)
+    $ownReadyBefore = [IO.File]::ReadAllBytes($ownReadyFull)
+    Initialize-JobIntakeStore $fxRoot | Out-Null
+    Save-JobIntakeJobRecord -RepoRoot $fxRoot -JobId 'JOB-RESIDENT-FF-OWNED' -Rec @{
+        job_id = 'JOB-RESIDENT-FF-OWNED'
+        lifecycle = 'AWAITING_PUBLICATION_DECISION'
+        post_approval_report_rel = $ownReady
+        post_approval_runner_done = $false
+        changed_paths = @($ownDeliv, $ownReady)
+        allow_paths = @($ownDeliv, $ownReady)
+    }
+    $ffOwnRun = Invoke-GitHubResidentDispatchSyncFastForward -RepoRoot $fxRoot
+    $ownAfter = [IO.File]::ReadAllBytes($ownDelivFull)
+    $ownReadyAfter = [IO.File]::ReadAllBytes($ownReadyFull)
+    $ownSame = ($ownBefore.Length -eq $ownAfter.Length)
+    if ($ownSame) {
+        for ($oi = 0; $oi -lt $ownBefore.Length; $oi++) {
+            if ($ownBefore[$oi] -ne $ownAfter[$oi]) { $ownSame = $false; break }
+        }
+    }
+    $ownReadySame = ($ownReadyBefore.Length -eq $ownReadyAfter.Length)
+    if ($ownReadySame) {
+        for ($oi = 0; $oi -lt $ownReadyBefore.Length; $oi++) {
+            if ($ownReadyBefore[$oi] -ne $ownReadyAfter[$oi]) { $ownReadySame = $false; break }
+        }
+    }
+    $ownHead = (Invoke-FxGit $fxRoot @('rev-parse', 'HEAD')).Text.Trim()
+    $ownRemoved = @($ffOwnRun.RemovedMaterialized) -contains $ownDeliv
+    if ([bool]$ffOwnRun.Ok -and [bool]$ffOwnRun.Advanced -and [string]$ffOwnRun.Reason -eq 'ADVANCED' `
+            -and $ownHead -eq $ffOwn.Tip -and $ownSame -and $ownReadySame -and -not $ownRemoved `
+            -and [string]$ffOwnRun.Reason -ne 'FOREIGN_DIRT') {
+        Write-Val 'VAL_FF_OWNED_READY=PASS'
+    }
+    else {
+        Write-Val ("VAL_FF_OWNED_READY=FAIL ok={0} adv={1} reason={2} head={3} tip={4} same={5}/{6} removed={7}" -f `
+                $ffOwnRun.Ok, $ffOwnRun.Advanced, $ffOwnRun.Reason, $ownHead, $ffOwn.Tip, $ownSame, $ownReadySame, $ownRemoved)
+        $fail++
+    }
+
     # VAL_FF_DIVERGED
     Clear-FxFfIdleState -Root $fxRoot
     $baseDiv = (Invoke-FxGit $fxRoot @('rev-parse', 'HEAD')).Text.Trim()

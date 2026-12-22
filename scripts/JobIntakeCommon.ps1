@@ -385,6 +385,9 @@ function Test-JobIntakeEligibility {
     if ($script:JobIntakeEligibleTypes -notcontains $type) {
         return [pscustomobject]@{ Ok = $true; Reason = 'UNSUPPORTED_JOB_TYPE'; Eligible = $false }
     }
+    if ($type -ne 'external_workspace_poc' -and $type -ne 'external_script_poc' -and $null -ne $Map -and $Map.ContainsKey('external_workspace') -and -not [string]::IsNullOrWhiteSpace([string]$Map['external_workspace'])) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_FIELD_NOT_APPLICABLE'; Eligible = $false }
+    }
     if ($type -eq 'fixed_operation_poc') {
         if (-not (Get-Command Test-FixedOperationIntake -ErrorAction SilentlyContinue)) {
             return [pscustomobject]@{ Ok = $false; Reason = 'OP_CATALOG_HELPER_MISSING'; Eligible = $false }

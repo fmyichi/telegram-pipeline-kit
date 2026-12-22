@@ -755,6 +755,34 @@ function Get-CandidateFingerprint {
     return (Get-FinalizerSha256HexFromText ($parts -join "`n"))
 }
 
+function Get-FinalizerDeliverableFingerprint {
+    <#
+      DISPATCH-082: byte fingerprint of a job's deliverables, excluding the READY
+      report itself. Used to detect a tampered deliverable before a drift rebase.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [string[]]$Paths = @(),
+        [string]$ExcludeRel = ''
+    )
+    $ex = ''
+    if (-not [string]::IsNullOrWhiteSpace($ExcludeRel)) {
+        $ex = (Normalize-AllowPathToken $ExcludeRel).ToLowerInvariant()
+    }
+    $keep = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    foreach ($p in @($Paths)) {
+        $n = Normalize-AllowPathToken ([string]$p)
+        if ([string]::IsNullOrWhiteSpace($n)) { continue }
+        $k = $n.ToLowerInvariant()
+        if (-not [string]::IsNullOrWhiteSpace($ex) -and $k -eq $ex) { continue }
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        [void]$keep.Add($n)
+    }
+    return (Get-CandidateFingerprint -RepoRoot $RepoRoot -CandidatePaths @($keep.ToArray()))
+}
+
 function Test-FinalizerInstallSurfacePath {
     <#
       DISPATCH-026: installation-surface paths only — any path under scripts/, or
@@ -769,11 +797,33 @@ function Test-FinalizerInstallSurfacePath {
     return $false
 }
 
+function Test-FinalizerInboxPaperPath {
+    <#
+      DISPATCH-082: a job-paper arrival under jobs/inbox/ is benign drift.
+      The installation-surface rule is unchanged.
+    #>
+    param([string]$RelPath)
+    $p = ([string]$RelPath -replace '\\', '/').Trim()
+    if ([string]::IsNullOrWhiteSpace($p)) { return $false }
+    if ($p.Equals('jobs/inbox', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($p.StartsWith('jobs/inbox/', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return $false
+}
+
+function Test-FinalizerBenignDriftPath {
+    param([string]$RelPath)
+    if (Test-FinalizerInstallSurfacePath -RelPath $RelPath) { return $true }
+    if (Test-FinalizerInboxPaperPath -RelPath $RelPath) { return $true }
+    return $false
+}
+
 function Test-FinalizerInstallOnlyBaseDrift {
     <#
       DISPATCH-026: when expected_base_sha differs from tip, accept tip as publication
       base iff expected is an ancestor AND every commit in expected..tip touches ONLY
       installation-surface paths (per-commit name list, not aggregate diff).
+      DISPATCH-082: a path is also benign when it is a job-paper arrival under jobs/inbox/.
+      Any other path refuses. NonBenignPaths names those paths.
       DISPATCH-029: BASE_SHA_MISMATCH results carry expected_base_sha, local_head_sha,
       and canonical_tip_sha (when provided / fetched) for diagnostics only.
     #>
@@ -796,12 +846,13 @@ function Test-FinalizerInstallOnlyBaseDrift {
         } catch { $canon = '' }
     }
     $mismatch = {
-        param([int]$Count = 0)
+        param([int]$Count = 0, [string[]]$BadPaths = @())
         return [pscustomobject]@{
             Ok                 = $false
             Accepted           = $false
             Reason             = 'BASE_SHA_MISMATCH'
             CommitCount        = $Count
+            NonBenignPaths     = @($BadPaths)
             expected_base_sha  = $exp
             local_head_sha     = $tip
             canonical_tip_sha  = $canon
@@ -830,25 +881,33 @@ function Test-FinalizerInstallOnlyBaseDrift {
         if ($c -match '^[0-9a-f]{40}$') { $commits += $c }
     }
     if ($commits.Count -eq 0) {
-        return (& $mismatch 0)
+        return (& $mismatch 0 @())
     }
+    $bad = New-Object System.Collections.Generic.List[string]
+    $seenBad = @{}
     foreach ($csha in $commits) {
         $dt = Invoke-FinalizerGit -RepoRoot $RepoRoot -GitArgs @(
             'diff-tree', '--no-commit-id', '--name-only', '-r', $csha
         )
         if ($dt.ExitCode -ne 0) {
-            return (& $mismatch 0)
+            return (& $mismatch 0 @())
         }
         foreach ($line in @($dt.Text -split '\r?\n')) {
             $path = ([string]$line).Trim()
             if ([string]::IsNullOrWhiteSpace($path)) { continue }
-            if (-not (Test-FinalizerInstallSurfacePath -RelPath $path)) {
-                return (& $mismatch $commits.Count)
-            }
+            if (Test-FinalizerBenignDriftPath -RelPath $path) { continue }
+            $key = ($path -replace '\\', '/').ToLowerInvariant()
+            if ($seenBad.ContainsKey($key)) { continue }
+            $seenBad[$key] = $true
+            [void]$bad.Add(($path -replace '\\', '/'))
         }
+    }
+    if ($bad.Count -gt 0) {
+        return (& $mismatch $commits.Count @($bad.ToArray()))
     }
     return [pscustomobject]@{
         Ok = $true; Accepted = $true; Reason = ''; CommitCount = $commits.Count
+        NonBenignPaths = @()
         expected_base_sha = $exp; local_head_sha = $tip; canonical_tip_sha = $canon
     }
 }

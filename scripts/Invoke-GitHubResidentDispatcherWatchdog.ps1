@@ -106,16 +106,21 @@ try {
         exit 0
     }
 
-    $alive = @(Find-GitHubResidentDispatcherProcesses -RepoRoot $repo)
-    if ($alive.Count -gt 0) {
-        Write-Wd ("WATCHDOG_RESULT=ALIVE pid={0}" -f $alive[0].Pid)
+    # DISPATCH-084: lock pid + state.json updated_at. Command line is not a liveness input.
+    $live = Get-GitHubResidentDispatcherLiveness -RepoRoot $repo
+    if ($live.Kind -eq 'ALIVE') {
+        Write-Wd ("WATCHDOG_RESULT=ALIVE pid={0}" -f $live.Pid)
         exit 0
     }
-
-    $shutdown = Get-GitHubResidentDispatcherShutdownFlag -RepoRoot $repo
-    if ($shutdown) {
-        Write-Wd 'WATCHDOG_RESULT=DELIBERATE_SHUTDOWN'
-        exit 0
+    if ($live.Kind -eq 'HUNG') {
+        Write-Wd ("WATCHDOG_HUNG pid={0} bound_sec={1}" -f $live.Pid, $live.BoundSeconds)
+    }
+    else {
+        $shutdown = Get-GitHubResidentDispatcherShutdownFlag -RepoRoot $repo
+        if ($shutdown) {
+            Write-Wd 'WATCHDOG_RESULT=DELIBERATE_SHUTDOWN'
+            exit 0
+        }
     }
 
     # DISPATCH-038 Change 4: seat-lost marker is respected like intentional shutdown.
@@ -181,11 +186,11 @@ try {
     }
 
     Start-Sleep -Seconds 2
-    $alive2 = @(Find-GitHubResidentDispatcherProcesses -RepoRoot $repo)
+    $live2 = Get-GitHubResidentDispatcherLiveness -RepoRoot $repo
     $st2 = Read-GitHubResidentDispatchState -RepoRoot $repo
     $shut2 = [bool](Get-GitHubResidentDispatchProp $st2 'shutdown' $false)
     $status2 = [string](Get-GitHubResidentDispatchProp $st2 'status' '')
-    $watchOk = ($alive2.Count -gt 0 -and -not $shut2 -and ($status2 -eq 'ACTIVE' -or $guardOut -match 'GUARDED_START_RESULT=STARTED'))
+    $watchOk = ($live2.Kind -eq 'ALIVE' -and -not $shut2 -and ($status2 -eq 'ACTIVE' -or $guardOut -match 'GUARDED_START_RESULT=STARTED'))
 
     if ($watchOk) {
         $detail = 'Dispatcher had died (reason={0}) and was restarted by watchdog.' -f $deathReason

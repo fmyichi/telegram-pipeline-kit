@@ -239,7 +239,7 @@ Set-Content -LiteralPath (Join-Path $fx 'README.md') -Value "fixture`n" -Encodin
 $null = & git -c ("safe.directory={0}" -f $safe) -C $fx add README.md 2>&1
 $null = & git -c ("safe.directory={0}" -f $safe) -C $fx -c user.email='t@t' -c user.name='t' commit -m 'base' 2>&1
 $baseSha = ((& git -c ("safe.directory={0}" -f $safe) -C $fx rev-parse HEAD 2>&1) | Out-String).Trim()
-$null = & git -c ("safe.directory={0}" -f $safe) -C $fx remote add origin 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git' 2>&1
+$null = & git -c ("safe.directory={0}" -f $safe) -C $fx remote add origin 'https://github.com/example/kit-repo.git' 2>&1
 $null = & git -c ("safe.directory={0}" -f $safe) -C $fx update-ref refs/remotes/origin/main $baseSha 2>&1
 $ErrorActionPreference = $prevEap
 if ($baseSha -notmatch '^[0-9a-f]{40}$') { throw ("FIXTURE_BASE_SHA_BAD [{0}]" -f $baseSha) }
@@ -1314,7 +1314,7 @@ try {
     New-Item -ItemType Directory -Force -Path $bindCfgDir | Out-Null
     $vfBind = Join-Path $bindCfgDir 'repo-binding.json'
     $utf8nb = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($vfBind, ((@{ repo = 'fmyichi/VirtualFactory58'; bound_at_utc = '2026-11-12T00:00:00Z'; bound_by = 'fixture' } | ConvertTo-Json -Compress) + "`n"), $utf8nb)
+    [System.IO.File]::WriteAllText($vfBind, ((@{ repo = 'example/VirtualFactory58'; bound_at_utc = '2026-11-12T00:00:00Z'; bound_by = 'fixture' } | ConvertTo-Json -Compress) + "`n"), $utf8nb)
     $env:PIPELINE_REPO_BINDING_PATH = $vfBind
     Clear-PipelineRepoBindingCache
     $rb = Resolve-JobPostApprovalContinuationExpectedRepo -RepoRoot $main
@@ -1327,7 +1327,7 @@ try {
         'schema_version: 1'
         'status: READY_FOR_FINALIZE'
         'job_id: JOB-PAC-BIND-MISMATCH'
-        'repo: fmyichi/houdini-ue-vr-pipeline'
+        'repo: example/kit-repo'
         ('workspace_root: "{0}"' -f (($main -replace '\\', '/')))
         'expected_branch: main'
         'commit_message: "x"'
@@ -1339,7 +1339,7 @@ try {
     $parsedMis = Parse-ReadyForFinalizeReport -ReportText $readyTxt `
         -ExpectedJobId 'JOB-PAC-BIND-MISMATCH' -ExpectedWorkspace $main `
         -ExpectedRepo ([string]$rb.Repo)
-    if ($rb.Ok -and $rb.Repo -eq 'fmyichi/VirtualFactory58' `
+    if ($rb.Ok -and $rb.Repo -eq 'example/VirtualFactory58' `
             -and -not $parsedMis.Ok -and $parsedMis.Reason -eq 'REPO_MISMATCH') {
         Write-Val 'VAL_BIND_MISMATCH_PAC=PASS'
     }
@@ -1359,11 +1359,11 @@ try {
     Set-Content -LiteralPath (Join-Path $vfProjRoot 'README.md') -Value "vf`n" -Encoding UTF8
     $null = & git -C $vfProjRoot add -- README.md 2>&1
     $null = & git -C $vfProjRoot commit -m 'vf' 2>&1
-    $null = & git -C $vfProjRoot remote add origin 'https://github.com/fmyichi/VirtualFactory58.git' 2>&1
+    $null = & git -C $vfProjRoot remote add origin 'https://github.com/example/VirtualFactory58.git' 2>&1
     $ErrorActionPreference = $prevEapP
     $proj = Get-ServedRepoProjectIdentity -RepoRoot $vfProjRoot
     $apprTxt = Build-ApprovalRequestText -JobId 'JOB-FMT-BOUND' -Summary 'Fixture bound project line.' -Project $proj
-    if ($proj -eq 'fmyichi/VirtualFactory58' -and $apprTxt -match '(?m)^Project: fmyichi/VirtualFactory58\s*$') {
+    if ($proj -eq 'example/VirtualFactory58' -and $apprTxt -match '(?m)^Project: example/VirtualFactory58\s*$') {
         Write-Val 'VAL_FMT_PROJECT_BOUND=PASS'
     }
     else {
@@ -1390,14 +1390,14 @@ try {
         return $d
     }
     $projCases = @(
-        @{ Name = 'HTTPS_GIT'; Url = 'https://github.com/fmyichi/TelegramTest.git'; Expect = 'fmyichi/TelegramTest' }
-        @{ Name = 'HTTPS_NOGIT'; Url = 'https://github.com/fmyichi/TelegramTest'; Expect = 'fmyichi/TelegramTest' }
-        @{ Name = 'SSH_GIT'; Url = 'git@github.com:fmyichi/TelegramTest.git'; Expect = 'fmyichi/TelegramTest' }
+        @{ Name = 'HTTPS_GIT'; Url = 'https://github.com/example/served-repo.git'; Expect = 'example/served-repo' }
+        @{ Name = 'HTTPS_NOGIT'; Url = 'https://github.com/example/served-repo'; Expect = 'example/served-repo' }
+        @{ Name = 'SSH_GIT'; Url = 'git@github.com:example/served-repo.git'; Expect = 'example/served-repo' }
         @{ Name = 'ENDS_G_GIT'; Url = 'https://github.com/synthowner/RepoEndingG.git'; Expect = 'synthowner/RepoEndingG' }
         @{ Name = 'ENDS_G_NOGIT'; Url = 'https://github.com/synthowner/RepoEndingG'; Expect = 'synthowner/RepoEndingG' }
         @{ Name = 'ENDS_I_GIT'; Url = 'https://github.com/synthowner/RepoEndingI.git'; Expect = 'synthowner/RepoEndingI' }
         @{ Name = 'ENDS_I_NOGIT'; Url = 'https://github.com/synthowner/RepoEndingI'; Expect = 'synthowner/RepoEndingI' }
-        @{ Name = 'REGRESSION_PIPELINE'; Url = 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git'; Expect = 'fmyichi/houdini-ue-vr-pipeline' }
+        @{ Name = 'REGRESSION_PIPELINE'; Url = 'https://github.com/example/kit-repo.git'; Expect = 'example/kit-repo' }
     )
     foreach ($c in $projCases) {
         $repoDir = New-ProjectIdentityParseRepo -DirName $c.Name -RemoteUrl $c.Url
@@ -1591,7 +1591,8 @@ try {
     }
     if ($rHold1.Status -eq 'PARKED' -and $rHold1.Reason -eq 'PUBLICATION_NOT_DECIDED' -and $rHold2.Status -eq 'PARKED' `
             -and $lifeHold -eq 'AWAITING_PUBLICATION_DECISION' -and -not $decHold -and $script:MockApplyCount -eq $beforeHold `
-            -and $holdNotice.Contains('Work finished; results parked by the paper (publication: hold). Next: local publish or discard.')) {
+            -and $holdNotice.Contains('Work finished; results parked by the paper (publication: hold).') `
+            -and -not $holdNotice.Contains('Next: use the Publish / Discard buttons on the release notice that follows.')) {
         Write-Val 'VAL_AGENT_PUBLICATION_HOLD_PARKS=PASS'
     }
     else {
@@ -1626,6 +1627,71 @@ try {
         Write-Val ("VAL_AGENT_APPROVAL_SUMMARY_PUBLICATION=FAIL hold={0} absent={1} bogus={2}" -f $nFHold.Reason, $nFAbs.Reason, $nFBad.Reason)
         $fail++
     }
+
+    # DISPATCH-083 (b): local HEAD stays at the READY base; origin/main is a non-benign commit.
+    # The publication precondition blocks in the drift family and sends one notice at the bound.
+    $job83 = 'JOB-DISPATCH-083-PAC-ORIGIN'
+    $rid83 = 'intake-dispatch083b'
+    $typed83 = Get-JobLifecycleContinuationTypedRequestId $rid83
+    $sha83 = New-FxJobMd -InboxDir $fxInbox -JobId $job83 -Type 'agent_task_poc' -Publication 'hold'
+    Save-JobIntakeJobRecord -RepoRoot $fx -JobId $job83 -Rec (New-AwaitRec -JobId $job83 -Rid $rid83 -TypedRid $typed83 -Sha $sha83 -BaseSha $baseSha)
+    Write-AgentOk -RepoRoot $fx -Rid $rid83 -JobId $job83 -Paths @('docs/fixtures/job-intake/smoke.md')
+    Write-TypedOk -RepoRoot $fx -Rid $typed83
+    Set-FxApproval -RepoRoot $fx -JobId $job83 -Sha $sha83
+    $adv83 = Join-Path $fx '083-origin-advance'
+    $prev83 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $null = & git -c ("safe.directory={0}" -f $safe) -C $fx worktree add -b dispatch-083-origin $adv83 HEAD 2>&1
+    if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev83; throw 'DISPATCH083_WORKTREE_ADD_FAILED' }
+    $foreign83 = 'docs/dispatch-083-foreign.md'
+    $foreignFull = Join-Path $adv83 ($foreign83 -replace '/', '\')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $foreignFull) | Out-Null
+    $utf8nb83 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($foreignFull, "foreign`n", $utf8nb83)
+    $advSafe = ($adv83 -replace '\\', '/')
+    $null = & git -c ("safe.directory={0}" -f $advSafe) -C $adv83 add -- $foreign83 2>&1
+    if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev83; throw 'DISPATCH083_ADVANCE_ADD_FAILED' }
+    $null = & git -c ("safe.directory={0}" -f $advSafe) -C $adv83 -c user.email='t@t' -c user.name='t' commit -m 'nonbenign origin' 2>&1
+    if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev83; throw 'DISPATCH083_ADVANCE_COMMIT_FAILED' }
+    $tip83 = ((& git -c ("safe.directory={0}" -f $advSafe) -C $adv83 rev-parse HEAD 2>&1) | Out-String).Trim().ToLowerInvariant()
+    $null = & git -c ("safe.directory={0}" -f $safe) -C $fx update-ref refs/remotes/origin/main $tip83 2>&1
+    if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev83; throw 'DISPATCH083_ORIGIN_REF_FAILED' }
+    $null = & git -c ("safe.directory={0}" -f $safe) -C $fx worktree remove $adv83 2>&1
+    if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev83; throw 'DISPATCH083_WORKTREE_REMOVE_FAILED' }
+    $headBefore83 = ((& git -c ("safe.directory={0}" -f $safe) -C $fx rev-parse HEAD 2>&1) | Out-String).Trim().ToLowerInvariant()
+    $ErrorActionPreference = $prev83
+    $script:GitHubResidentDispatchLifecycleNotifyDryRun = $true
+    $script:JobIntakeNotifyDryRun = $true
+    $statuses83 = New-Object System.Collections.Generic.List[string]
+    $run83 = $null
+    for ($i83 = 0; $i83 -lt 6; $i83++) {
+        $run83 = Invoke-JobPostApprovalContinuationForJob -RepoRoot $fx -JobId $job83 `
+            -Rec (Read-JobIntakeJobRecord -RepoRoot $fx -JobId $job83)
+        [void]$statuses83.Add([string]$run83.Status)
+    }
+    $rec83 = Read-JobIntakeJobRecord -RepoRoot $fx -JobId $job83
+    $safeJob83 = ($job83 -replace '[^A-Za-z0-9._-]', '_')
+    $notice83 = Join-Path $fx ('.pipeline-local\github-resident-dispatch\finalization-wait-notify-' + $safeJob83 + '.json')
+    $capture83 = Join-Path $fx ('.pipeline-local\github-resident-dispatch\BLOCKED-' + $job83 + '.json')
+    $noticeText83 = ''
+    if (Test-Path -LiteralPath $capture83) { $noticeText83 = [System.IO.File]::ReadAllText($capture83) }
+    $headAfter83 = ((& git -c ("safe.directory={0}" -f $safe) -C $fx rev-parse HEAD 2>&1) | Out-String).Trim().ToLowerInvariant()
+    $early83 = ($statuses83[0] -eq 'WAITING' -and $statuses83[1] -eq 'WAITING' -and $statuses83[2] -eq 'WAITING' -and $statuses83[3] -eq 'WAITING')
+    $bound83 = ($statuses83[4] -eq 'BLOCKED' -and $statuses83[5] -eq 'BLOCKED')
+    $blocked83 = (Test-JobPostApprovalBool (Get-JobIntakeRecProp $rec83 'post_approval_blocked'))
+    $reason83 = [string](Get-JobIntakeRecProp $rec83 'post_approval_block_reason')
+    $noticeOk83 = (Test-Path -LiteralPath $notice83) -and $noticeText83.Contains($foreign83) -and $noticeText83.Contains('Blocked')
+    if ($early83 -and $bound83 -and $blocked83 -and $reason83 -eq 'BASE_SHA_DRIFT' `
+            -and $noticeOk83 -and ($headAfter83 -eq $headBefore83) -and ($headAfter83 -eq $baseSha.Trim().ToLowerInvariant()) `
+            -and ($tip83 -ne $headAfter83)) {
+        Write-Val 'VAL_083_PAC_ORIGIN_NONBENIGN=PASS'
+    }
+    else {
+        Write-Val ("VAL_083_PAC_ORIGIN_NONBENIGN=FAIL statuses={0} blocked={1} reason={2} head={3} tip={4} notice={5}" -f `
+                ($statuses83 -join ','), $blocked83, $reason83, $headAfter83, $tip83, $noticeOk83)
+        $fail++
+    }
+    $null = & git -c ("safe.directory={0}" -f $safe) -C $fx update-ref refs/remotes/origin/main $baseSha 2>&1
 
     if ($fail -eq 0) {
         Write-Val 'JOB_POST_APPROVAL_CONTINUATION_LOCAL_VALIDATION=PASS'

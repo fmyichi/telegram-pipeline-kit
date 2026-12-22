@@ -225,6 +225,13 @@ try {
     }
     if (-not $same -and -not [string]::IsNullOrWhiteSpace([string]$rstate['job_id']) `
             -and [string]$rstate['status'] -ne 'IDLE' -and [string]$rstate['job_id'] -ne $jobId) {
+        $cleared = Clear-StaleReadyRunnerStateIfOtherJobTerminal -RepoRoot $repo
+        if ([bool]$cleared.Archived) {
+            $rstate = Read-ReadyRunnerState -Path (Get-ReadyRunnerStatePath -Repo $repo)
+        }
+    }
+    if (-not $same -and -not [string]::IsNullOrWhiteSpace([string]$rstate['job_id']) `
+            -and [string]$rstate['status'] -ne 'IDLE' -and [string]$rstate['job_id'] -ne $jobId) {
         Emit-RunnerResult -Result 'BLOCKED_NEEDS_ALPHA' -Reason 'STALE_RUNNER_STATE_OTHER_JOB' `
             -Extra @{ STATE_JOB = [string]$rstate['job_id'] }
         exit 4
@@ -368,6 +375,17 @@ try {
     $rstate['status'] = 'FAILED_SAFE'
     $rstate['apply_result'] = $apply.Result
     Save-ReadyRunnerState -Path $statePath -State $rstate
+    # DISPATCH-083: origin drift stays in the BASE_SHA_DRIFT family so the
+    # post-approval wait can send one Blocked notice and Publish can rebase.
+    # Do not fold it into APPLY_NOT_FINALIZED, and do not send a second notice.
+    if ([string]$apply.Reason -eq 'BASE_SHA_DRIFT') {
+        $driftExtra = @{ FINALIZER_RESULT = $apply.Result; FINALIZER_REASON = $apply.Reason }
+        $namedPaths = ''
+        if ([string]$apply.Output -match '(?m)^NONBENIGN_PATHS=(.*)$') { $namedPaths = $Matches[1].Trim() }
+        if (-not [string]::IsNullOrWhiteSpace($namedPaths)) { $driftExtra['NONBENIGN_PATHS'] = $namedPaths }
+        Emit-RunnerResult -Result 'FAILED_SAFE' -Reason 'BASE_SHA_DRIFT' -Extra $driftExtra
+        exit 6
+    }
     Emit-RunnerResult -Result 'FAILED_SAFE' -Reason 'APPLY_NOT_FINALIZED' `
         -Extra @{ FINALIZER_RESULT = $apply.Result; FINALIZER_REASON = $apply.Reason }
     if (-not $SkipTelegram) {

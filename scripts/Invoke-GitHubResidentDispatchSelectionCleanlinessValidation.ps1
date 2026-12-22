@@ -341,6 +341,82 @@ try {
                 $sel6.Ok, $sel6.Selected, $sel6.Reason, $blockGone, $skipSame)
         $fail++
     }
+
+    # --- DISPATCH-090 Section 3: parked deliverables block selection without a Blocked notice ---
+    $fxP = New-CleanFixtureRepo -Parent (Join-Path $tmpRoot 'park')
+    $parkRoot = $fxP.Root
+    [void](Invoke-FxGit $parkRoot @('remote', 'add', 'origin', 'https://github.com/example/kit-repo.git'))
+    [void](Invoke-FxGit $parkRoot @('update-ref', 'refs/remotes/origin/main', $fxP.BaselineCommit))
+    $script:GitHubResidentDispatchStateDirOverride = (Join-Path $tmpRoot 'resident-state-park')
+    [void](Initialize-GitHubResidentDispatchActivation -RepoRoot $parkRoot)
+    $jobA = 'JOB-RESIDENT-PARK-A'
+    $allowA = 'docs/fixtures/resident/park-a.md'
+    $cA = Add-FxJobCommit -Root $parkRoot -JobId $jobA -Allow $allowA -Msg 'add park a'
+    [void](Invoke-FxGit $parkRoot @('update-ref', 'refs/remotes/origin/main', $cA))
+    [void](Sync-GitHubResidentDispatchQueue -RepoRoot $parkRoot)
+    $shaA = ''
+    $qA = Read-GitHubResidentDispatchQueue -RepoRoot $parkRoot
+    foreach ($itA in @($qA.items)) {
+        if ([string]$itA.job_id -eq $jobA) { $shaA = [string]$itA.content_sha256 }
+    }
+    $reportA = 'docs/reports/pipeline-ready-job-resident-park-a.md'
+    $reportFullA = Join-Path $parkRoot ($reportA -replace '/', '\')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $reportFullA) | Out-Null
+    $readyBodyA = @(
+        'status: READY'
+        'allow_paths:'
+        ('  - ' + $allowA)
+        ''
+    ) -join "`n"
+    [System.IO.File]::WriteAllText($reportFullA, $readyBodyA)
+    $allowFullA = Join-Path $parkRoot ($allowA -replace '/', '\')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $allowFullA) | Out-Null
+    [System.IO.File]::WriteAllText($allowFullA, "parked deliverable`n")
+    Save-JobIntakeJobRecord -RepoRoot $parkRoot -JobId $jobA -Rec @{
+        schema_version = 1
+        job_id = $jobA
+        content_sha256 = $shaA
+        lifecycle = 'AWAITING_PUBLICATION_DECISION'
+        post_approval_report_rel = $reportA
+    }
+    $qA = Update-GitHubResidentDispatchQueueItemFields -Queue $qA -JobId $jobA -ContentSha256 $shaA -Set @{ status = 'parked' }
+    Save-GitHubResidentDispatchQueue -RepoRoot $parkRoot -Queue $qA
+    $jobB = 'JOB-RESIDENT-PARK-B'
+    $cB = Add-FxJobCommit -Root $parkRoot -JobId $jobB -Allow 'docs/fixtures/resident/park-b.md' -Msg 'add park b'
+    [void](Invoke-FxGit $parkRoot @('update-ref', 'refs/remotes/origin/main', $cB))
+    [void](Sync-GitHubResidentDispatchQueue -RepoRoot $parkRoot)
+    $selP = Select-GitHubResidentDispatchNextJob -RepoRoot $parkRoot
+    $logP = ''
+    $logPPath = Get-GitHubResidentDispatchLogPath -RepoRoot $parkRoot
+    if (Test-Path -LiteralPath $logPPath) { $logP = [string](Get-Content -LiteralPath $logPPath -Raw) }
+    $capP = Join-Path (Get-GitHubResidentDispatchDir -RepoRoot $parkRoot) 'selection-cleanliness-notice.capture.json'
+    $parkBlockOk = ([bool]$selP.Ok -and -not [bool]$selP.Selected -and [string]$selP.Reason -eq 'WORKSPACE_FOREIGN_DIRT' `
+            -and $logP.Contains('SELECTION_CLEANLINESS_BLOCK job=' + $jobB) `
+            -and -not (Test-Path -LiteralPath $capP))
+    if ($parkBlockOk) { Write-Val 'VAL_SELECT_PARKED_DELIVERABLES_NO_NOTICE=PASS' }
+    else {
+        Write-Val ("VAL_SELECT_PARKED_DELIVERABLES_NO_NOTICE=FAIL ok={0} sel={1} reason={2} cap={3}" -f `
+                $selP.Ok, $selP.Selected, $selP.Reason, (Test-Path -LiteralPath $capP))
+        $fail++
+    }
+    $extraRel = 'docs/reports/unrelated-dirt.md'
+    $extraFull = Join-Path $parkRoot ($extraRel -replace '/', '\')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $extraFull) | Out-Null
+    [System.IO.File]::WriteAllText($extraFull, "unrelated`n")
+    $selP2 = Select-GitHubResidentDispatchNextJob -RepoRoot $parkRoot
+    $noticeP2 = $false
+    if (Test-Path -LiteralPath $capP) {
+        $capObjP = Get-Content -LiteralPath $capP -Raw -Encoding UTF8 | ConvertFrom-Json
+        $noticeP2 = ([string]$capObjP.kind -eq 'BLOCKED' -and [string]$capObjP.text -match 'unrelated-dirt')
+    }
+    if ([bool]$selP2.Ok -and -not [bool]$selP2.Selected -and [string]$selP2.Reason -eq 'WORKSPACE_FOREIGN_DIRT' -and $noticeP2) {
+        Write-Val 'VAL_SELECT_PARKED_PLUS_FOREIGN_NOTIFIES=PASS'
+    }
+    else {
+        Write-Val ("VAL_SELECT_PARKED_PLUS_FOREIGN_NOTIFIES=FAIL ok={0} sel={1} reason={2} notice={3}" -f `
+                $selP2.Ok, $selP2.Selected, $selP2.Reason, $noticeP2)
+        $fail++
+    }
 }
 finally {
     $script:GitHubResidentDispatchSkipFetch = $false

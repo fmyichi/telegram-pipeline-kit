@@ -6,15 +6,6 @@ approve them on Telegram before anything runs.
 **New here?** Follow the illustrated quickstart:
 https://front-mission.net/quickstart/
 
-**Current limitation — please read this first.**
-Jobs that work on files outside the repository
-can target only one registered folder, and the
-setup registers a single new, dedicated folder.
-That means a job about an existing project
-elsewhere on your PC cannot be sent yet.
-Registering several project folders, by name,
-is the next fix, and it is in progress.
-
 **Free — and complete as released.** This kit
 is free under the MIT license. This public
 edition is the initial release: it is complete
@@ -30,7 +21,8 @@ it, asks you on Telegram, and only after your
 approval does the local agent do the work. The
 report comes back into the repository by itself.
 A paper can instead hold its result back, for a
-Publish decision that you make on the PC itself.
+Publish or Discard decision that you make on
+Telegram.
 
 ## How it works
 
@@ -52,6 +44,12 @@ can execute are prepared in advance: operations you
 registered in a local catalog, and scripts pinned by
 their SHA-256 hash in the paper you approved.
 
+Jobs can also work in folders outside the
+repository. Each such folder is registered on
+the PC under a name — several can be registered,
+including existing project folders — and a job
+paper names the one it may work in.
+
 See `ARCHITECTURE.md` for the full picture and
 `AGENT_RULES.md` for the rules the agents follow.
 
@@ -59,17 +57,22 @@ See `ARCHITECTURE.md` for the full picture and
 
 Every notice starts with a colored mark and a
 headline, followed by the job id (or the name of
-the part that stopped). Only one kind ever needs
-your action.
+the part that stopped). Two kinds need your
+action: the execution approval, and the release
+decision for a held result.
 
 - **🟡 Execution approval needed** — a job is
-  waiting. This is the only notice with buttons:
-  **Execute this Job** starts the work, **Reject**
-  drops it. Nothing runs until you tap Execute.
-  A normal request ends with the line
+  waiting. **Execute this Job** starts the work,
+  **Reject** drops it. Nothing runs until you tap
+  Execute. A normal request ends with the line
   "Publication is automatic; this approval covers
   it." — approving also covers the result landing
-  in the repository.
+  in the repository. A job that works in a
+  registered workspace folder instead shows a
+  three-line summary: the workspace name and
+  folder (`Workspace:`), a short code for the
+  exact paper (`Key:`), and whether publication
+  is automatic or the result will park.
 - **📥 Job started** — you approved, and the work
   has begun. No action needed.
 - **🟡 Still running** — a long job is still
@@ -78,8 +81,16 @@ your action.
 - **🟢 Done** — the job finished; its report is
   in the repository. No action needed. If the
   paper held the result back (`publication:
-  hold`), this notice says so instead, and the
-  Publish decision is yours, on the PC.
+  hold`), this notice instead says the result
+  is parked on the PC, and a separate Release
+  decision notice follows it.
+- **🟡 Release decision** — a held result is
+  parked and waiting for you. Tap **Publish** to
+  put it into the repository, or **Discard** to
+  drop it, here on Telegram. After you tap, the
+  buttons are removed from the notice. (The same decision
+  can also be made at the PC with the Publish /
+  Discard scripts in `scripts/`.)
 - **✅ Job finalized** — the job's record is
   finalized. No action needed.
 - **🔴 Failed** — the job stopped with a problem.
@@ -87,7 +98,11 @@ your action.
   decides the next step with you.
 - **🔴 Blocked** — the machinery itself stopped.
   Some of these settle by themselves; if the same
-  one keeps arriving, tell your AI.
+  one keeps arriving, tell your AI. A paper that
+  cannot be accepted at all also arrives as
+  Blocked, with the reason in brackets and a line
+  saying alpha will handle it — hand that one to
+  your director AI.
 - **🟢 Recovered** — a blocked state cleared.
   No action needed.
 

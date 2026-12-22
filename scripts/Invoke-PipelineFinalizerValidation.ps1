@@ -368,7 +368,83 @@ try {
     )
     $null = Invoke-FixGit -Repo $other -GitArgs @('push', 'origin', 'HEAD:main')
     $run = Invoke-FinalizerCli -MainRepo $main -FixtureRepo $w3 -ReportPath $r3 -Apply -SkipTelegram
-    $fail += Assert-Result -Name 'REMOTE_ADVANCED' -Run $run -ExpectResult 'BLOCKED_NEEDS_ALPHA' -ExpectReason 'REMOTE_ADVANCED'
+    $fail += Assert-Result -Name 'REMOTE_ADVANCED' -Run $run -ExpectResult 'BLOCKED_NEEDS_ALPHA' -ExpectReason 'BASE_SHA_DRIFT'
+    $h3Held = Invoke-FixGit -Repo $w3 -GitArgs @('rev-parse', 'HEAD')
+    if ($h3Held -eq $h3 -and $run.Output -match 'NONBENIGN_PATHS=.*extra\.txt' -and $run.Output -notmatch 'CREATED_COMMIT=') {
+        Write-Val 'VAL_083_ORIGIN_NONBENIGN=PASS'
+    }
+    else {
+        Write-Val ("VAL_083_ORIGIN_NONBENIGN=FAIL head={0} base={1}" -f $h3Held, $h3)
+        $fail++
+    }
+
+    # DISPATCH-083 (a): local HEAD held at the READY base, origin advanced by an inbox paper only.
+    $fxIn = Initialize-ApplyFixture -Root (Join-Path $applyRoot 'origin-inbox')
+    $wIn = $fxIn.Work
+    $hIn = $fxIn.Head
+    $rIn = Join-Path $wIn 'docs\reports\fixture-finalizer.md'
+    Set-Content -LiteralPath (Join-Path $wIn 'scripts\finalizer-cand.txt') -Value "inbox cand`n" -Encoding UTF8
+    New-ReadyReport -Path $rIn -JobId $job -RepoIdentity $repoId -Workspace $wIn -Branch 'main' `
+        -AllowPaths @('docs/reports/fixture-finalizer.md', 'scripts/finalizer-cand.txt') `
+        -CommitMessage 'Finalize origin inbox drift.' -BaseSha $hIn
+    $otherIn = Join-Path $applyRoot 'origin-inbox-other'
+    if (Test-Path -LiteralPath $otherIn) { Remove-Item -LiteralPath $otherIn -Recurse -Force }
+    $prevIn = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $null = & git -c 'safe.directory=*' clone --branch main -- $fxIn.Bare $otherIn 2>&1
+    if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prevIn; throw 'CLONE_INBOX_OTHER_FAILED' }
+    $ErrorActionPreference = $prevIn
+    $inboxRel = 'jobs/inbox/JOB-DISPATCH-083-ACCEPT-SHAPE.md'
+    $inboxFull = Join-Path $otherIn ($inboxRel -replace '/', '\')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $inboxFull) | Out-Null
+    Set-Content -LiteralPath $inboxFull -Value "probe paper`n" -Encoding UTF8
+    $null = Invoke-FixGit -Repo $otherIn -GitArgs @(
+        '-c', 'user.name=Other', '-c', 'user.email=o@e.invalid', 'add', '--', $inboxRel
+    )
+    $null = Invoke-FixGit -Repo $otherIn -GitArgs @(
+        '-c', 'user.name=Other', '-c', 'user.email=o@e.invalid', 'commit', '-m', 'inbox paper'
+    )
+    $probeIn = Invoke-FixGit -Repo $otherIn -GitArgs @('rev-parse', 'HEAD')
+    $null = Invoke-FixGit -Repo $otherIn -GitArgs @('push', 'origin', 'HEAD:main')
+    $heldIn = Invoke-FixGit -Repo $wIn -GitArgs @('rev-parse', 'HEAD')
+    $runIn = Invoke-FinalizerCli -MainRepo $main -FixtureRepo $wIn -ReportPath $rIn -ExpectedJobId $job -Apply -SkipTelegram
+    $finIn = Invoke-FixGit -Repo $wIn -GitArgs @('rev-parse', 'HEAD')
+    $parentIn = Invoke-FixGit -Repo $wIn -GitArgs @('rev-parse', 'HEAD^')
+    $originIn = Invoke-FixGit -Repo $wIn -GitArgs @('rev-parse', 'origin/main')
+    $inboxOk = ($heldIn -eq $hIn) `
+        -and ($runIn.Output -match 'FINALIZER_RESULT=FINALIZED') `
+        -and ($runIn.Output -match 'FINALIZER_ORIGIN_DRIFT_BENIGN') `
+        -and ($parentIn.Trim().ToLowerInvariant() -eq $probeIn.Trim().ToLowerInvariant()) `
+        -and ($originIn.Trim().ToLowerInvariant() -eq $finIn.Trim().ToLowerInvariant())
+    if ($inboxOk) { Write-Val 'VAL_083_ORIGIN_INBOX_FINALIZES=PASS' }
+    else {
+        $snipIn = ($runIn.Output -replace '\s+', ' ')
+        if ($snipIn.Length -gt 240) { $snipIn = $snipIn.Substring(0, 240) }
+        Write-Val ("VAL_083_ORIGIN_INBOX_FINALIZES=FAIL held={0} parent={1} probe={2} head={3} origin={4} out={5}" -f `
+                $heldIn, $parentIn, $probeIn, $finIn, $originIn, $snipIn)
+        $fail++
+    }
+
+    # DISPATCH-083 (c): origin still at the READY base. Finalizes as before.
+    $fxSame = Initialize-ApplyFixture -Root (Join-Path $applyRoot 'origin-same')
+    $wSame = $fxSame.Work
+    $hSame = $fxSame.Head
+    $rSame = Join-Path $wSame 'docs\reports\fixture-finalizer.md'
+    Set-Content -LiteralPath (Join-Path $wSame 'scripts\finalizer-cand.txt') -Value "same cand`n" -Encoding UTF8
+    New-ReadyReport -Path $rSame -JobId $job -RepoIdentity $repoId -Workspace $wSame -Branch 'main' `
+        -AllowPaths @('docs/reports/fixture-finalizer.md', 'scripts/finalizer-cand.txt') `
+        -CommitMessage 'Finalize origin unchanged.' -BaseSha $hSame
+    $runSame = Invoke-FinalizerCli -MainRepo $main -FixtureRepo $wSame -ReportPath $rSame -ExpectedJobId $job -Apply -SkipTelegram
+    $parentSame = Invoke-FixGit -Repo $wSame -GitArgs @('rev-parse', 'HEAD^')
+    if ($runSame.Output -match 'FINALIZER_RESULT=FINALIZED' `
+            -and $runSame.Output -notmatch 'FINALIZER_ORIGIN_DRIFT_BENIGN' `
+            -and ($parentSame.Trim().ToLowerInvariant() -eq $hSame.Trim().ToLowerInvariant())) {
+        Write-Val 'VAL_083_ORIGIN_NOT_ADVANCED=PASS'
+    }
+    else {
+        Write-Val 'VAL_083_ORIGIN_NOT_ADVANCED=FAIL'
+        $fail++
+    }
 
     # commit success + simulated push failure -> retry same commit
     $fx4 = Initialize-ApplyFixture -Root (Join-Path $applyRoot 'pushfail')
@@ -572,6 +648,23 @@ try {
         $snip = ($runDriftOk.Output -replace '\s+', ' ')
         if ($snip.Length -gt 240) { $snip = $snip.Substring(0, 240) }
         Write-Val ("VAL_FINALIZER_BASE_INSTALL_DRIFT_OK=FAIL out={0}" -f $snip)
+        $fail++
+    }
+    # DISPATCH-083 (d): local HEAD already differs from the READY base. Apply still accepts install-only drift.
+    $runDriftApply = Invoke-FinalizerCli -MainRepo $main -FixtureRepo $driftOkFx.Work `
+        -ReportPath $driftOkReport -ExpectedJobId $driftJob -Apply -SkipTelegram
+    $driftApplyHead = Invoke-FixGit -Repo $driftOkFx.Work -GitArgs @('rev-parse', 'HEAD')
+    $driftApplyParent = Invoke-FixGit -Repo $driftOkFx.Work -GitArgs @('rev-parse', 'HEAD^')
+    if ($runDriftApply.Output -match 'FINALIZER_RESULT=FINALIZED' `
+            -and $runDriftApply.Output -match 'FINALIZER_BASE_DRIFT_INSTALL_ONLY' `
+            -and ($driftApplyParent.Trim().ToLowerInvariant() -eq $driftOkTip.Trim().ToLowerInvariant()) `
+            -and ($driftApplyHead.Trim().ToLowerInvariant() -ne $driftOkBase.Trim().ToLowerInvariant())) {
+        Write-Val 'VAL_083_LOCAL_DRIFT_UNCHANGED=PASS'
+    }
+    else {
+        $snipApply = ($runDriftApply.Output -replace '\s+', ' ')
+        if ($snipApply.Length -gt 240) { $snipApply = $snipApply.Substring(0, 240) }
+        Write-Val ("VAL_083_LOCAL_DRIFT_UNCHANGED=FAIL parent={0} tip={1} out={2}" -f $driftApplyParent, $driftOkTip, $snipApply)
         $fail++
     }
 

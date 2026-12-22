@@ -257,3 +257,146 @@ function Test-SameRunnerAttempt {
     if ([string]$State['job_sha256'] -ne $JobSha) { return $false }
     return $true
 }
+
+function Test-ReadyRunnerPredecessorJobTerminal {
+    <#
+      Reset-ReadyFinalizerRunnerState.ps1 criteria, read from the same queue and intake
+      records. Queue status=terminal, or terminal_lifecycle / intake lifecycle in the
+      Reset set, is enough. The Reset script itself is not modified.
+    #>
+    param([string]$RepoRoot, [string]$JobId)
+    $terminalLife = @('COMPLETED', 'FAILED', 'BLOCKED', 'REJECTED', 'SKIPPED', 'DISCARDED')
+    $queuePath = Join-Path $RepoRoot '.pipeline-local\github-resident-dispatch\queue.json'
+    if (Test-Path -LiteralPath $queuePath) {
+        try {
+            $q = Get-Content -LiteralPath $queuePath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($x in @($q.items)) {
+                if ($null -eq $x) { continue }
+                $id = ''
+                if ($null -ne $x.PSObject.Properties['job_id']) { $id = [string]$x.job_id }
+                if ($id -ne $JobId) { continue }
+                $qs = ''
+                if ($null -ne $x.PSObject.Properties['status']) { $qs = [string]$x.status }
+                if ($qs -eq 'terminal') { return $true }
+                $tl = ''
+                if ($null -ne $x.PSObject.Properties['terminal_lifecycle']) { $tl = [string]$x.terminal_lifecycle }
+                if ($tl -in $terminalLife) { return $true }
+            }
+        }
+        catch { }
+    }
+    $life = ''
+    if (Get-Command Read-JobIntakeJobRecord -ErrorAction SilentlyContinue) {
+        $rec = Read-JobIntakeJobRecord -RepoRoot $RepoRoot -JobId $JobId
+        if ($null -ne $rec) {
+            if (Get-Command Get-JobIntakeRecProp -ErrorAction SilentlyContinue) {
+                $life = [string](Get-JobIntakeRecProp $rec 'lifecycle')
+            }
+            elseif ($null -ne $rec.PSObject.Properties['lifecycle']) {
+                $life = [string]$rec.lifecycle
+            }
+        }
+    }
+    else {
+        $safe = ($JobId -replace '[^A-Za-z0-9._-]', '_')
+        $intakePath = Join-Path $RepoRoot ('.pipeline-local\job-intake\jobs\' + $safe + '.json')
+        if (Test-Path -LiteralPath $intakePath) {
+            try {
+                $rec2 = Get-Content -LiteralPath $intakePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($null -ne $rec2.PSObject.Properties['lifecycle']) { $life = [string]$rec2.lifecycle }
+            }
+            catch { $life = '' }
+        }
+    }
+    return ($life -in $terminalLife)
+}
+
+function Get-ReadyRunnerDispatchSelectedJobId {
+    param([string]$RepoRoot)
+    $path = Join-Path $RepoRoot '.pipeline-local\github-resident-dispatch\state.json'
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    try {
+        $st = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -ne $st.PSObject.Properties['selected_job_id']) { return [string]$st.selected_job_id }
+    }
+    catch { }
+    return ''
+}
+
+function Write-ReadyRunnerArchiveLog {
+    param([string]$RepoRoot, [string]$Line)
+    Write-Host $Line
+    try {
+        $logDir = Join-Path $RepoRoot '.pipeline-local\github-resident-dispatch\logs'
+        if (-not (Test-Path -LiteralPath $logDir)) {
+            New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+        }
+        $path = Join-Path $logDir 'resident-dispatch.log'
+        $payload = '{0} {1}' -f [datetime]::UtcNow.ToString('o'), $Line
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        $bytes = $utf8.GetBytes($payload + [Environment]::NewLine)
+        $fs = [System.IO.File]::Open(
+            $path,
+            [System.IO.FileMode]::Append,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::ReadWrite)
+        try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
+    }
+    catch { }
+}
+
+function Clear-StaleReadyRunnerStateIfOtherJobTerminal {
+    <#
+      DISPATCH-084: archive a different job's runner state the way Reset does, when that
+      job is not selected and its queue item or intake record is already terminal.
+      Otherwise leave the state untouched.
+    #>
+    param([string]$RepoRoot)
+    $no = {
+        param([string]$Why)
+        return [pscustomobject]@{ Archived = $false; Reason = $Why; JobId = ''; ArchivePath = '' }
+    }
+    $statePath = Get-ReadyRunnerStatePath -Repo $RepoRoot
+    $st = Read-ReadyRunnerState -Path $statePath
+    $sj = [string]$st['job_id']
+    $ss = [string]$st['status']
+    if ([string]::IsNullOrWhiteSpace($sj) -or $ss -eq 'IDLE') { return (& $no 'NOTHING_TO_CLEAR') }
+    if ($ss -eq 'FINALIZED' -or $ss -eq 'ALREADY_FINALIZED') { return (& $no 'RUNNER_ALREADY_TERMINAL') }
+    $selected = Get-ReadyRunnerDispatchSelectedJobId -RepoRoot $RepoRoot
+    if (-not [string]::IsNullOrWhiteSpace($selected) -and $selected -eq $sj) {
+        return (& $no 'JOB_CURRENTLY_SELECTED')
+    }
+    if (-not (Test-ReadyRunnerPredecessorJobTerminal -RepoRoot $RepoRoot -JobId $sj)) {
+        return (& $no 'JOB_NOT_TERMINAL')
+    }
+    $priorBytes = $null
+    if (Test-Path -LiteralPath $statePath) {
+        $priorBytes = [System.IO.File]::ReadAllBytes($statePath)
+    }
+    if ($null -eq $priorBytes) { $priorBytes = [byte[]]@() }
+    $archiveDir = Join-Path $RepoRoot '.pipeline-local\runner-state-archive'
+    if (-not (Test-Path -LiteralPath $archiveDir)) {
+        New-Item -ItemType Directory -Force -Path $archiveDir | Out-Null
+    }
+    $archivePath = ''
+    for ($try = 0; $try -lt 3; $try++) {
+        $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+        $candidate = Join-Path $archiveDir ('{0}-{1}.json' -f $stamp, $sj)
+        if (-not (Test-Path -LiteralPath $candidate)) {
+            $archivePath = $candidate
+            break
+        }
+        Start-Sleep -Seconds 1
+    }
+    if ([string]::IsNullOrWhiteSpace($archivePath)) { return (& $no 'ARCHIVE_NAME_COLLISION') }
+    [System.IO.File]::WriteAllBytes($archivePath, $priorBytes)
+    $idle = New-EmptyReadyRunnerState
+    Save-ReadyRunnerState -Path $statePath -State $idle
+    $after = Read-ReadyRunnerState -Path $statePath
+    if (-not [string]::IsNullOrWhiteSpace([string]$after['job_id']) -or [string]$after['status'] -ne 'IDLE') {
+        return (& $no 'IDLE_VERIFY_FAILED')
+    }
+    $line = 'STALE_RUNNER_STATE_ARCHIVED job={0} archive={1}' -f $sj, $archivePath
+    Write-ReadyRunnerArchiveLog -RepoRoot $RepoRoot -Line $line
+    return [pscustomobject]@{ Archived = $true; Reason = 'ARCHIVED'; JobId = $sj; ArchivePath = $archivePath }
+}

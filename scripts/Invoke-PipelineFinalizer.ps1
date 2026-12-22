@@ -290,8 +290,52 @@ try {
     $rel = Get-RemoteBaseRelation -RepoRoot $repo -HeadSha $head -OriginMainSha $originMain
     if ($Apply) {
         if ($rel.Relation -eq 'REMOTE_AHEAD') {
-            Emit-Result -Result 'BLOCKED_NEEDS_ALPHA' -Reason 'REMOTE_ADVANCED'
-            exit 4
+            # DISPATCH-083: origin advanced while local HEAD was held. Judge the
+            # commits between the READY base and origin/main (fetched above) with
+            # the unchanged DISPATCH-082 classification. Benign drift fast-forwards
+            # onto origin and finalizes. Any other path is BASE_SHA_DRIFT.
+            $judgeBase = ([string]$head).Trim().ToLowerInvariant()
+            if (-not [string]::IsNullOrWhiteSpace([string]$ready['expected_base_sha'])) {
+                $judgeBase = [string]$ready['expected_base_sha'].Trim().ToLowerInvariant()
+            }
+            $originTip = ([string]$originMain).Trim().ToLowerInvariant()
+            $originDrift = Test-FinalizerInstallOnlyBaseDrift -RepoRoot $repo `
+                -ExpectedBaseSha $judgeBase -TipSha $originTip -CanonicalTipSha $originTip
+            $benignOrigin = ([bool]$originDrift.Ok -and [bool]$originDrift.Accepted)
+            $originAtBase = ($judgeBase -eq $originTip)
+            if ($benignOrigin -or $originAtBase) {
+                $ff = Invoke-FinalizerGit -RepoRoot $repo -GitArgs @('merge', '--ff-only', $originTip)
+                $head = Get-FinalizerHeadSha -RepoRoot $repo
+                if ($ff.ExitCode -ne 0 -or ([string]$head).Trim().ToLowerInvariant() -ne $originTip) {
+                    Emit-Result -Result 'BLOCKED_NEEDS_ALPHA' -Reason 'FF_REFUSED' -Extra @{
+                        EXPECTED_BASE_SHA = $judgeBase
+                        CANONICAL_TIP_SHA = $originTip
+                        LOCAL_HEAD_SHA    = ([string]$head).Trim().ToLowerInvariant()
+                    } -Mutations @($mutations.ToArray())
+                    exit 4
+                }
+                [void]$mutations.Add('ff_origin')
+                if ($benignOrigin) {
+                    Write-Fin ("FINALIZER_ORIGIN_DRIFT_BENIGN job={0} from={1} to={2} commits={3}" -f `
+                            [string]$ready['job_id'], $judgeBase, $originTip, [int]$originDrift.CommitCount)
+                }
+            }
+            else {
+                $badNames = New-Object System.Collections.Generic.List[string]
+                if ($null -ne $originDrift.PSObject.Properties['NonBenignPaths']) {
+                    foreach ($badPath in @($originDrift.NonBenignPaths)) {
+                        $badText = [string]$badPath
+                        if (-not [string]::IsNullOrWhiteSpace($badText)) { [void]$badNames.Add($badText) }
+                    }
+                }
+                Emit-Result -Result 'BLOCKED_NEEDS_ALPHA' -Reason 'BASE_SHA_DRIFT' -Extra @{
+                    NONBENIGN_PATHS   = ($badNames -join ',')
+                    EXPECTED_BASE_SHA = $judgeBase
+                    CANONICAL_TIP_SHA = $originTip
+                    LOCAL_HEAD_SHA    = ([string]$head).Trim().ToLowerInvariant()
+                } -Mutations @($mutations.ToArray())
+                exit 4
+            }
         }
         if ($rel.Relation -eq 'DIVERGED' -or $rel.Relation -eq 'UNKNOWN') {
             Emit-Result -Result 'BLOCKED_NEEDS_ALPHA' -Reason $(if ($rel.Reason) { $rel.Reason } else { 'DIVERGED' })

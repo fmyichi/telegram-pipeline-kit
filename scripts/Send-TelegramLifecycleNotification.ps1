@@ -10,7 +10,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('STARTED', 'COMPLETED', 'FAILED', 'BLOCKED', 'RECOVERED')]
+    [ValidateSet('STARTED', 'COMPLETED', 'FAILED', 'BLOCKED', 'RECOVERED', 'RELEASE_DECISION')]
     [string]$Kind,
 
     [Parameter(Mandatory = $true)]
@@ -21,7 +21,9 @@ param(
     [string]$CapturePath = '',
     [string]$RepoRoot = '',
     [string]$Project = '',
-    [switch]$DryRun
+    [string]$ReplyMarkupJson = '',
+    [switch]$DryRun,
+    [switch]$RecordSentCoordinates
 )
 
 Set-StrictMode -Version Latest
@@ -101,6 +103,26 @@ switch ($Kind) {
         $headline = 'Job started'
         $nextLine = 'No action needed.'
     }
+    'RELEASE_DECISION' {
+        $emoji = Get-NotificationEmoji 'yellow'
+        $headline = 'Release decision'
+        $nextLine = 'tap Publish or Discard.'
+    }
+}
+
+$releaseMarkup = $null
+$markupRaw = $ReplyMarkupJson
+if (-not [string]::IsNullOrWhiteSpace($markupRaw) -and -not $markupRaw.TrimStart().StartsWith('{')) {
+    try {
+        $markupRaw = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($markupRaw))
+    }
+    catch { $markupRaw = '' }
+}
+if (-not [string]::IsNullOrWhiteSpace($markupRaw)) {
+    try { $releaseMarkup = ($markupRaw | ConvertFrom-Json) } catch { $releaseMarkup = $null }
+}
+if ($null -ne $releaseMarkup) {
+    $nextLine = 'tap Publish or Discard.'
 }
 
 $bodyLines = New-Object System.Collections.Generic.List[string]
@@ -144,32 +166,97 @@ foreach ($b in $bodyLines) { [void]$lines.Add($b) }
 [void]$lines.Add($clock)
 $text = ($lines -join "`n")
 
-# Explicitly no reply_markup / inline_keyboard.
+# No approval keyboard. A release keyboard arrives only as ReplyMarkupJson for one parked job.
 $payload = [ordered]@{
     chat_id                  = ''
     text                     = $text
     disable_web_page_preview = $true
 }
+$keyboardLabel = 'NONE'
+if ($null -ne $releaseMarkup) {
+    $payload['reply_markup'] = $releaseMarkup
+    $keyboardLabel = 'RELEASE'
+}
 
 Write-Host ("LIFECYCLE_KIND={0}" -f $Kind)
 Write-Host ("LIFECYCLE_JOB={0}" -f $jobSafe)
-Write-Host 'LIFECYCLE_KEYBOARD=NONE'
+Write-Host ("LIFECYCLE_KEYBOARD={0}" -f $keyboardLabel)
 
 if (-not [string]::IsNullOrWhiteSpace($CapturePath)) {
     $capDir = Split-Path -Parent $CapturePath
     if (-not (Test-Path -LiteralPath $capDir)) {
         New-Item -ItemType Directory -Force -Path $capDir | Out-Null
     }
+    $capKeyboard = $null
+    $capHasMarkup = $false
+    if ($null -ne $releaseMarkup) {
+        $capKeyboard = $releaseMarkup
+        $capHasMarkup = $true
+    }
     $capObj = [ordered]@{
         kind             = $Kind
         job_id           = $jobSafe
         text             = $text
-        keyboard         = $null
-        has_reply_markup = $false
+        keyboard         = $capKeyboard
+        has_reply_markup = $capHasMarkup
     }
     $utf8 = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllText($CapturePath, (($capObj | ConvertTo-Json -Depth 5) + "`n"), $utf8)
     Write-Host ("LIFECYCLE_CAPTURE={0}" -f $CapturePath)
+}
+
+function Save-LifecycleSentCoordinates {
+    param([string]$Path, $Response)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    if ($null -eq $Response) { return }
+    $ok = $false
+    try { $ok = [bool]$Response.ok } catch { return }
+    if (-not $ok) { return }
+    $chat = $null
+    $mid = $null
+    try {
+        $chat = $Response.result.chat.id
+        $mid = $Response.result.message_id
+    }
+    catch { return }
+    if ($null -eq $chat -or $null -eq $mid) { return }
+    $existing = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $cap = [ordered]@{
+        kind             = [string]$existing.kind
+        job_id           = [string]$existing.job_id
+        text             = [string]$existing.text
+        keyboard         = $existing.keyboard
+        has_reply_markup = [bool]$existing.has_reply_markup
+        chat_id          = [int64]$chat
+        message_id       = [int64]$mid
+    }
+    $utf8Cap = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($Path, (($cap | ConvertTo-Json -Depth 6) + "`n"), $utf8Cap)
+}
+
+if ($RecordSentCoordinates -and -not [string]::IsNullOrWhiteSpace($CapturePath)) {
+    $stubRaw = [Environment]::GetEnvironmentVariable('RELEASE_NOTICE_SEND_RESULT_JSON')
+    if (-not [string]::IsNullOrWhiteSpace($stubRaw)) {
+        $stubObj = $null
+        try { $stubObj = $stubRaw | ConvertFrom-Json } catch { $stubObj = $null }
+        if ($DryRun) {
+            if ($null -ne $stubObj) { Save-LifecycleSentCoordinates -Path $CapturePath -Response $stubObj }
+            Write-Host 'LIFECYCLE_NOTIFY=DRY_RUN'
+            exit 0
+        }
+        $stubOk = $false
+        if ($null -ne $stubObj) {
+            try { $stubOk = [bool]$stubObj.ok } catch { $stubOk = $false }
+        }
+        if (-not $stubOk) {
+            Write-Host 'LIFECYCLE_NOTIFY=FAILED'
+            Write-Host 'REASON=SEND_STUB_NOT_OK'
+            exit 2
+        }
+        Save-LifecycleSentCoordinates -Path $CapturePath -Response $stubObj
+        Write-Host 'LIFECYCLE_NOTIFY=OK'
+        exit 0
+    }
 }
 
 if ($DryRun) {
@@ -192,6 +279,9 @@ try {
         Write-Host 'LIFECYCLE_NOTIFY=FAILED'
         Write-Host ("REASON={0}" -f (Protect-LifecycleText $r.Reason))
         exit 2
+    }
+    if ($RecordSentCoordinates) {
+        Save-LifecycleSentCoordinates -Path $CapturePath -Response $r
     }
     Write-Host 'LIFECYCLE_NOTIFY=OK'
     exit 0

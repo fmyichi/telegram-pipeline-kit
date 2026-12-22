@@ -5,8 +5,10 @@
 .DESCRIPTION
   Activates durable baseline + queue against origin/main Jobs and launches the
   existing SingleJob Control Plane Host for one selected Job at a time.
-  Does not enable Telegram Dev Entry, does not poll getUpdates itself, and does
-  not Apply to main. Operator must use an explicitly trusted workspace.
+  Does not enable Telegram Dev Entry and does not Apply to main.
+  DISPATCH-085: while a job is parked, each cycle polls the same getUpdates
+  callback channel for that job's release tap only. Execution-approval
+  receiving stays in the continuation. Operator must use an explicitly trusted workspace.
 
   DISPATCH-028: per-cycle fault isolation; error exits are non-sticky (not
   OPERATOR_SHUTDOWN). Logging never throws into the Watch loop.

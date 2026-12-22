@@ -39,7 +39,7 @@ function New-OpGitRepo([string]$Name) {
     $ErrorActionPreference = 'Continue'
     & git -C $p init | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
-    & git -C $p remote add origin 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git'
+    & git -C $p remote add origin 'https://github.com/example/kit-repo.git'
     if ($LASTEXITCODE -ne 0) { throw 'git remote failed' }
     $ErrorActionPreference = $prev
     return (Get-FinalizerNormalizedPath (Resolve-Path -LiteralPath $p).Path)
@@ -177,7 +177,7 @@ function Invoke-OpRequest([string]$Root, [string]$Name, $OpArgs, [int]$TimeoutSe
         request_id = ('op' + [guid]::NewGuid().ToString('n'))
         correlation_id = [guid]::NewGuid().ToString('n')
         job_id = 'JOB-OP-EXEC-001'
-        repo = 'fmyichi/houdini-ue-vr-pipeline'
+        repo = 'example/kit-repo'
         workspace_root = (Get-FinalizerNormalizedPath $Root)
         params = @{ operation_name = $Name; args = $OpArgs }
     }
@@ -339,7 +339,7 @@ $state.jobs['JOB-OP-E2E-OK'] = @{ status = 'APPROVED'; decision = 'approve'; use
 Save-ApprovalState -Path (Get-ApprovalStatePath -Repo $e2e) -State $state
 Initialize-TypedBridgeSpool $e2e | Out-Null
 $decoy = Join-Path (Get-TypedBridgeRequestsDir -RepoRoot $e2e -Leaf 'pending') 'otherreq01.json'
-Write-OpUtf8 $decoy '{"schema_version":1,"request_id":"otherreq01","job_id":"JOB-OTHER-001","operation":"REPO_STATUS","operation_version":1,"repo":"fmyichi/houdini-ue-vr-pipeline"}'
+Write-OpUtf8 $decoy '{"schema_version":1,"request_id":"otherreq01","job_id":"JOB-OTHER-001","operation":"REPO_STATUS","operation_version":1,"repo":"example/kit-repo"}'
 $script:GitHubResidentDispatchLifecycleNotifyDryRun = $true
 $env:OP045_CASE = 'failed'
 Clear-SingleJobExecutionScope
@@ -375,7 +375,7 @@ $readyFull = Join-Path $e2e ($readyRel -replace '/', '\')
 $pathOk = (Test-FixedOperationPorcelainSet -RepoRoot $e2e -Expected @($reportRel, $readyRel))
 $readyText = ''
 if (Test-Path -LiteralPath $readyFull) { $readyText = [System.IO.File]::ReadAllText($readyFull) }
-$parsedReady = Parse-ReadyForFinalizeReport -ReportText $readyText -ExpectedJobId 'JOB-OP-E2E-OK' -ExpectedWorkspace $e2e -ExpectedRepo 'fmyichi/houdini-ue-vr-pipeline'
+$parsedReady = Parse-ReadyForFinalizeReport -ReportText $readyText -ExpectedJobId 'JOB-OP-E2E-OK' -ExpectedWorkspace $e2e -ExpectedRepo 'example/kit-repo'
 $allowCover = $false
 if ($parsedReady.Ok -and $null -ne $parsedReady.Data -and $parsedReady.Data.Contains('allow_paths')) {
     $hitDeliverable = $false
@@ -600,7 +600,7 @@ function New-OpPublishWork {
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'work init failed' }
     & git -C $work checkout -B main 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'branch failed' }
-    $githubUrl = 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git'
+    $githubUrl = 'https://github.com/example/kit-repo.git'
     & git -C $work remote add origin $githubUrl 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'remote failed' }
     $bareUrl = 'file:///' + (($bare -replace '\\', '/').TrimStart('/'))
@@ -750,7 +750,7 @@ $script:JobPostApprovalCanonicalTipOverride = ''
 Clear-SingleJobExecutionScope
 
 function Invoke-OpDriftPublication {
-    param([string]$Name, [string]$AdvanceRel, [switch]$ForceAdd)
+    param([string]$Name, [string]$AdvanceRel, [switch]$ForceAdd, [int]$WaitCycles = 1)
     $job = 'JOB-OP-DRIFT-' + $Name.ToUpperInvariant()
     $allow = 'docs/dispatch-045/drift-' + $Name + '.md'
     $paper = New-OpPaper -JobId $job -Over @{ operation = 'demo-ok'; operation_args = $gateArgs; intake_allow_paths = $allow }
@@ -794,7 +794,28 @@ function Invoke-OpDriftPublication {
     $env:FINALIZER_TEST_TELEGRAM_FAIL = '1'
     $null = Write-PublicationDecisionRecord -RepoRoot $work -JobId $job -ReadyFingerprint $parkFp -JobSha256 $hash.Sha256 -ReportRel $readyRel
     Clear-SingleJobExecutionScope
-    $run = Invoke-JobPostApprovalContinuationCycle -RepoRoot $work
+    if ($WaitCycles -lt 1) { $WaitCycles = 1 }
+    $run = $null
+    $statusList = New-Object System.Collections.Generic.List[string]
+    $noticeFpAtBound = ''
+    $noticeMtimeAtBound = [datetime]::MinValue
+    $noticeFpAfter = ''
+    $noticeMtimeAfter = [datetime]::MinValue
+    $safeJob = ($job -replace '[^A-Za-z0-9._-]', '_')
+    $noticePath = Join-Path $work ('.pipeline-local\github-resident-dispatch\finalization-wait-notify-' + $safeJob + '.json')
+    $capturePath = Join-Path $work ('.pipeline-local\github-resident-dispatch\BLOCKED-' + $job + '.json')
+    for ($waitI = 0; $waitI -lt $WaitCycles; $waitI++) {
+        $run = Invoke-JobPostApprovalContinuationCycle -RepoRoot $work
+        [void]$statusList.Add([string]$run.Status)
+        if ($waitI -eq 4 -and (Test-Path -LiteralPath $noticePath)) {
+            try { $noticeFpAtBound = [string]((Get-Content -LiteralPath $noticePath -Raw -Encoding UTF8 | ConvertFrom-Json).fingerprint) } catch { $noticeFpAtBound = '' }
+            if (Test-Path -LiteralPath $capturePath) { $noticeMtimeAtBound = (Get-Item -LiteralPath $capturePath).LastWriteTimeUtc }
+        }
+    }
+    if (Test-Path -LiteralPath $noticePath) {
+        try { $noticeFpAfter = [string]((Get-Content -LiteralPath $noticePath -Raw -Encoding UTF8 | ConvertFrom-Json).fingerprint) } catch { $noticeFpAfter = '' }
+    }
+    if (Test-Path -LiteralPath $capturePath) { $noticeMtimeAfter = (Get-Item -LiteralPath $capturePath).LastWriteTimeUtc }
     $env:FINALIZER_TEST_TELEGRAM_FAIL = $prevTel
     $script:JobPostApprovalCanonicalTipOverride = ''
     $rec = Read-JobIntakeJobRecord -RepoRoot $work -JobId $job
@@ -823,6 +844,14 @@ function Invoke-OpDriftPublication {
         Names = @($names)
         Allow = $allow
         ReadyRel = $readyRel
+        Work = $work
+        Job = $job
+        Statuses = @($statusList.ToArray())
+        NoticeFpAtBound = $noticeFpAtBound
+        NoticeFpAfter = $noticeFpAfter
+        NoticeMtimeSame = ($noticeMtimeAtBound -ne [datetime]::MinValue -and $noticeMtimeAtBound -eq $noticeMtimeAfter)
+        NoticePath = $noticePath
+        CapturePath = $capturePath
     }
 }
 $driftIn = Invoke-OpDriftPublication -Name 'install' -AdvanceRel 'scripts/dispatch-048-surface.txt' -ForceAdd
@@ -835,11 +864,71 @@ foreach ($w in @($driftIn.Allow, $driftIn.ReadyRel)) {
 $driftInOk = ($driftIn.ParkLife -eq 'AWAITING_PUBLICATION_DECISION' -and -not [string]::IsNullOrWhiteSpace($driftIn.ParkFp) -and $driftIn.Tip -ne $driftIn.Base -and $driftIn.Life -eq 'VERIFIED' -and $driftIn.Commit.Trim().ToLowerInvariant() -eq $driftIn.Head -and $driftIn.Head -ne $driftIn.Tip -and $driftInSet)
 $driftInDetail = 'park=' + $driftIn.ParkLife + '/' + $driftIn.ParkStatus + '/' + $driftIn.ParkReason + ' run=' + [string]$driftIn.Run.Status + '/' + [string]$driftIn.Run.Reason + ' life=' + $driftIn.Life + ' commit=' + $driftIn.Commit + ' names=' + ($driftIn.Names -join ',')
 Write-OpResult 'VAL_OP_PUBLICATION_DRIFT_INSTALL' $driftInOk $driftInDetail
-$driftFor = Invoke-OpDriftPublication -Name 'foreign' -AdvanceRel 'jobs/inbox/JOB-OP-DRIFT-NOTE.md'
+$driftFor = Invoke-OpDriftPublication -Name 'foreign' -AdvanceRel 'docs/dispatch-048-foreign.md'
 $driftForOk = ($driftFor.ParkLife -eq 'AWAITING_PUBLICATION_DECISION' -and $driftFor.Tip -ne $driftFor.Base -and [string]$driftFor.Run.Status -eq 'WAITING' -and [string]$driftFor.Run.Reason -eq 'BASE_SHA_DRIFT' -and $driftFor.Life -eq 'AWAITING_PUBLICATION_DECISION' -and -not $driftFor.Blocked -and $driftFor.Head -eq $driftFor.Tip -and [string]::IsNullOrWhiteSpace($driftFor.Commit))
 $driftForDetail = 'park=' + $driftFor.ParkLife + ' run=' + [string]$driftFor.Run.Status + '/' + [string]$driftFor.Run.Reason + ' life=' + $driftFor.Life + ' blocked=' + $driftFor.Blocked + ' reason=' + $driftFor.BlockReason + ' head=' + $driftFor.Head + ' tip=' + $driftFor.Tip
 Write-OpResult 'VAL_OP_PUBLICATION_DRIFT_FOREIGN' $driftForOk $driftForDetail
+$driftInbox = Invoke-OpDriftPublication -Name 'inbox' -AdvanceRel 'jobs/inbox/JOB-OP-DRIFT-INBOX-NOTE.md'
+$driftInboxSet = (@($driftInbox.Names).Count -eq 2)
+foreach ($w in @($driftInbox.Allow, $driftInbox.ReadyRel)) {
+    $hit = $false
+    foreach ($n in @($driftInbox.Names)) { if ($n -eq $w) { $hit = $true } }
+    if (-not $hit) { $driftInboxSet = $false }
+}
+$driftInboxOk = ($driftInbox.ParkLife -eq 'AWAITING_PUBLICATION_DECISION' -and -not [string]::IsNullOrWhiteSpace($driftInbox.ParkFp) -and $driftInbox.Tip -ne $driftInbox.Base -and $driftInbox.Life -eq 'VERIFIED' -and $driftInbox.Commit.Trim().ToLowerInvariant() -eq $driftInbox.Head -and $driftInbox.Head -ne $driftInbox.Tip -and $driftInboxSet)
+$driftInboxDetail = 'park=' + $driftInbox.ParkLife + ' run=' + [string]$driftInbox.Run.Status + '/' + [string]$driftInbox.Run.Reason + ' life=' + $driftInbox.Life + ' names=' + ($driftInbox.Names -join ',')
+Write-OpResult 'VAL_OP_PUBLICATION_DRIFT_INBOX' $driftInboxOk $driftInboxDetail
+$driftBound = Invoke-OpDriftPublication -Name 'bound' -AdvanceRel 'docs/dispatch-082-bound.md' -WaitCycles 6
+$boundEarly = $true
+for ($bi = 0; $bi -lt 4; $bi++) {
+    if ([string]$driftBound.Statuses[$bi] -ne 'WAITING') { $boundEarly = $false }
+}
+$boundNoticeText = ''
+if (Test-Path -LiteralPath ([string]$driftBound.CapturePath)) {
+    try { $boundNoticeText = [System.IO.File]::ReadAllText([string]$driftBound.CapturePath) } catch { $boundNoticeText = '' }
+}
+$boundOk = ($boundEarly -and [string]$driftBound.Statuses[4] -eq 'BLOCKED' -and [string]$driftBound.Statuses[5] -eq 'IDLE' `
+        -and $driftBound.Blocked -and $driftBound.BlockReason -eq 'BASE_SHA_DRIFT' `
+        -and $driftBound.Life -eq 'AWAITING_PUBLICATION_DECISION' `
+        -and -not [string]::IsNullOrWhiteSpace([string]$driftBound.NoticeFpAtBound) `
+        -and [string]$driftBound.NoticeFpAtBound -eq [string]$driftBound.NoticeFpAfter `
+        -and [bool]$driftBound.NoticeMtimeSame `
+        -and $boundNoticeText.Contains('docs/dispatch-082-bound.md') `
+        -and $boundNoticeText.Contains('Blocked'))
+$boundDetail = 'statuses=' + ($driftBound.Statuses -join ',') + ' blocked=' + $driftBound.Blocked + ' reason=' + $driftBound.BlockReason + ' fpSame=' + ([string]$driftBound.NoticeFpAtBound -eq [string]$driftBound.NoticeFpAfter) + ' mtime=' + $driftBound.NoticeMtimeSame
+Write-OpResult 'VAL_OP_PUBLICATION_DRIFT_BOUND' $boundOk $boundDetail
+$script:GitHubResidentDispatchSkipFetch = $true
+$script:JobPostApprovalCanonicalTipOverride = [string]$driftBound.Tip
+$prevTelBound = $env:FINALIZER_TEST_TELEGRAM_FAIL
+$env:FINALIZER_TEST_TELEGRAM_FAIL = '1'
+$tamperTarget = Join-Path ([string]$driftBound.Work) (([string]$driftBound.Allow) -replace '/', '\')
+$tamperBefore = ''
+if (Test-Path -LiteralPath $tamperTarget) { $tamperBefore = [System.IO.File]::ReadAllText($tamperTarget) }
+[System.IO.File]::WriteAllText($tamperTarget, ($tamperBefore + "tampered`r`n"))
+$tamperPub = Publish-GitHubResidentReadyJobDecision -RepoRoot ([string]$driftBound.Work) -JobId ([string]$driftBound.Job) -ReadyFingerprint ([string]$driftBound.ParkFp)
+$tamperOk = (-not [bool]$tamperPub.Ok -and [string]$tamperPub.Reason -eq 'DELIVERABLE_FINGERPRINT_MISMATCH')
+Write-OpResult 'VAL_OP_PUBLICATION_DRIFT_REBASE_TAMPER' $tamperOk ('reason=' + [string]$tamperPub.Reason + ' detail=' + [string]$tamperPub.Detail)
+[System.IO.File]::WriteAllText($tamperTarget, $tamperBefore)
+$rebasePub = Publish-GitHubResidentReadyJobDecision -RepoRoot ([string]$driftBound.Work) -JobId ([string]$driftBound.Job) -ReadyFingerprint ([string]$driftBound.ParkFp)
+$rebaseRec = Read-JobIntakeJobRecord -RepoRoot ([string]$driftBound.Work) -JobId ([string]$driftBound.Job)
+$rebaseLife = [string](Get-JobIntakeRecProp $rebaseRec 'lifecycle')
+$rebaseCommit = [string](Get-JobIntakeRecProp $rebaseRec 'post_approval_commit')
+$geRebase = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$rebaseHead = ([string](& git -C ([string]$driftBound.Work) rev-parse HEAD)).Trim().ToLowerInvariant()
+$ErrorActionPreference = $geRebase
+$rebaseParent = ''
+if (-not [string]::IsNullOrWhiteSpace($rebaseCommit)) {
+    $ErrorActionPreference = 'Continue'
+    $rebaseParent = ([string](& git -C ([string]$driftBound.Work) rev-parse ($rebaseCommit + '^'))).Trim().ToLowerInvariant()
+    $ErrorActionPreference = $geRebase
+}
+$rebaseOk = ([bool]$rebasePub.Ok -and [string]$rebasePub.Reason -eq 'PUBLISH_REBASE_FINALIZED' -and $rebaseLife -eq 'VERIFIED' `
+        -and $rebaseCommit.Trim().ToLowerInvariant() -eq $rebaseHead -and $rebaseParent -eq ([string]$driftBound.Tip).Trim().ToLowerInvariant())
+Write-OpResult 'VAL_OP_PUBLICATION_DRIFT_REBASE' $rebaseOk ('pub=' + [string]$rebasePub.Reason + '/' + [string]$rebasePub.Detail + ' life=' + $rebaseLife + ' head=' + $rebaseHead + ' parent=' + $rebaseParent + ' tip=' + $driftBound.Tip)
+$env:FINALIZER_TEST_TELEGRAM_FAIL = $prevTelBound
 $script:JobPostApprovalCanonicalTipOverride = ''
+$script:GitHubResidentDispatchSkipFetch = $false
 Clear-SingleJobExecutionScope
 
 $autoJob = 'JOB-OP-AUTO-001'

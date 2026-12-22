@@ -649,6 +649,79 @@ try {
         Clear-PipelineRepoBindingCache
     }
 
+    # DISPATCH-083 (a)(b): runner Apply judges origin while local HEAD stays at the READY base.
+    function Push-RunnerOriginFile {
+        param([string]$Bare, [string]$Rel, [string]$Body, [string]$Message)
+        $other = Join-Path (Split-Path -Parent $Bare) ('other-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        if (Test-Path -LiteralPath $other) { Remove-Item -LiteralPath $other -Recurse -Force }
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $null = & git -c 'safe.directory=*' clone --branch main -- $Bare $other 2>&1
+        if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'RUNNER_CLONE_OTHER_FAILED' }
+        $ErrorActionPreference = $prev
+        $full = Join-Path $other ($Rel -replace '/', '\')
+        $dir = Split-Path -Parent $full
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        Set-Content -LiteralPath $full -Value $Body -Encoding UTF8
+        $null = Invoke-FixGit -Repo $other -GitArgs @(
+            '-c', 'user.name=Other', '-c', 'user.email=o@e.invalid', 'add', '--', $Rel
+        )
+        $null = Invoke-FixGit -Repo $other -GitArgs @(
+            '-c', 'user.name=Other', '-c', 'user.email=o@e.invalid', 'commit', '-m', $Message
+        )
+        $sha = Invoke-FixGit -Repo $other -GitArgs @('rev-parse', 'HEAD')
+        $null = Invoke-FixGit -Repo $other -GitArgs @('push', 'origin', 'HEAD:main')
+        return $sha.Trim().ToLowerInvariant()
+    }
+    $fxO = Initialize-RunnerFixture -Root (Join-Path $fixtureRoot 'origin-083')
+    $wO = $fxO.Work
+    Copy-FinalizerScripts -MainRepo $main -Work $wO
+    $shaO = Write-JobFile -Work $wO -JobId $job
+    $hO = Commit-Base -Work $wO
+    Set-Content -LiteralPath (Join-Path $wO 'scripts\runner-cand.txt') -Value "origin`n" -Encoding UTF8
+    $relO = 'docs/reports/fixture-runner.md'
+    $rpO = Join-Path $wO 'docs\reports\fixture-runner.md'
+    Write-ReadyReport -Path $rpO -JobId $job -Workspace $wO -BaseSha $hO `
+        -AllowPaths @($relO, 'scripts/runner-cand.txt') `
+        -CommitMessage 'Finalize JOB-READY-FINALIZER-RUNNER-POC-001.'
+    Write-Approval -Work $wO -JobId $job -Sha $shaO -Status 'APPROVED'
+    Write-PublishDecision -Work $wO -JobId $job -ReportPath $rpO -Sha $shaO
+    $probeO = Push-RunnerOriginFile -Bare $fxO.Bare -Rel 'jobs/inbox/JOB-DISPATCH-083-RUNNER-PROBE.md' `
+        -Body "probe`n" -Message 'inbox paper'
+    $heldO = Invoke-FixGit -Repo $wO -GitArgs @('rev-parse', 'HEAD')
+    $runO = Invoke-RunnerCli -MainRepo $main -FixtureRepo $wO -ReportPath $rpO -ExpectedJobId $job -SkipTelegram
+    $finO = Invoke-FixGit -Repo $wO -GitArgs @('rev-parse', 'HEAD')
+    $parentO = Invoke-FixGit -Repo $wO -GitArgs @('rev-parse', 'HEAD^')
+    $fail += Write-ValDetail -Name '083_RUNNER_ORIGIN_INBOX' -Ok (
+        ($heldO.Trim().ToLowerInvariant() -eq $hO.Trim().ToLowerInvariant()) `
+            -and ($runO.Output -match 'RUNNER_RESULT=FINALIZED') `
+            -and ($parentO.Trim().ToLowerInvariant() -eq $probeO)) `
+        -Detail ("held={0} parent={1} probe={2} head={3}" -f $heldO, $parentO, $probeO, $finO)
+
+    $fxB = Initialize-RunnerFixture -Root (Join-Path $fixtureRoot 'origin-083-bad')
+    $wB = $fxB.Work
+    Copy-FinalizerScripts -MainRepo $main -Work $wB
+    $shaB = Write-JobFile -Work $wB -JobId $job
+    $hB = Commit-Base -Work $wB
+    Set-Content -LiteralPath (Join-Path $wB 'scripts\runner-cand.txt') -Value "bad`n" -Encoding UTF8
+    $relB = 'docs/reports/fixture-runner.md'
+    $rpB = Join-Path $wB 'docs\reports\fixture-runner.md'
+    Write-ReadyReport -Path $rpB -JobId $job -Workspace $wB -BaseSha $hB `
+        -AllowPaths @($relB, 'scripts/runner-cand.txt') `
+        -CommitMessage 'Finalize JOB-READY-FINALIZER-RUNNER-POC-001.'
+    Write-Approval -Work $wB -JobId $job -Sha $shaB -Status 'APPROVED'
+    Write-PublishDecision -Work $wB -JobId $job -ReportPath $rpB -Sha $shaB
+    $null = Push-RunnerOriginFile -Bare $fxB.Bare -Rel 'docs/dispatch-083-foreign.md' `
+        -Body "foreign`n" -Message 'foreign paper'
+    $runB = Invoke-RunnerCli -MainRepo $main -FixtureRepo $wB -ReportPath $rpB -ExpectedJobId $job -SkipTelegram
+    $heldB = Invoke-FixGit -Repo $wB -GitArgs @('rev-parse', 'HEAD')
+    $fail += Write-ValDetail -Name '083_RUNNER_ORIGIN_NONBENIGN' -Ok (
+        ($runB.Output -match 'REASON=BASE_SHA_DRIFT') `
+            -and ($runB.Output -match 'NONBENIGN_PATHS=.*docs/dispatch-083-foreign\.md') `
+            -and ($runB.Output -notmatch 'RUNNER_RESULT=FINALIZED') `
+            -and ($heldB.Trim().ToLowerInvariant() -eq $hB.Trim().ToLowerInvariant())) `
+        -Detail ("head={0} base={1} out={2}" -f $heldB, $hB, (($runB.Output -replace '\s+', ' ').Substring(0, [Math]::Min(220, ($runB.Output -replace '\s+', ' ').Length))))
+
     if ($fail -eq 0) {
         Write-Val 'READY_RUNNER_LOCAL_VALIDATION=PASS'
         exit 0

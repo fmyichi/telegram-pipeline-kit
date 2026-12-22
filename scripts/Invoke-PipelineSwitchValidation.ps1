@@ -303,6 +303,72 @@ $after = Get-StateStamp $attentionDir
 $attentionOk = ($attentionState.State -eq 'ATTENTION' -and $attentionState.Detail -match 'watch=True' -and $attentionState.Detail -match 'watchdog=False' -and $before -eq $after)
 Write-Case 'VAL_SWITCH_STATE_ATTENTION' ([bool]$attentionOk) ("state=" + $attentionState.State + " detail=" + $attentionState.Detail + " dirty=" + ($before -ne $after))
 
+$wsBase = Join-Path $script:FixRoot 'workspaces'
+$wsHome = Join-Path $wsBase 'switch'
+$wsA = Join-Path $wsBase 'root-a'
+$wsB = Join-Path $wsBase 'root-b'
+$wsNest = Join-Path $wsA 'nested'
+New-Item -ItemType Directory -Force -Path $wsHome, $wsA, $wsB, $wsNest | Out-Null
+$wsKeep = Join-Path $wsA 'keep.txt'
+Write-Utf8File $wsKeep "keep`r`n"
+$wsTool = Join-Path $PSScriptRoot 'Register-PipelineWorkspace.ps1'
+function Invoke-WsTool {
+    param([string[]]$ToolArgs)
+    $prevEa = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $text = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wsTool @ToolArgs 2>&1
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prevEa
+    return [pscustomobject]@{ Code = $code; Text = ((@($text) | ForEach-Object { "$_" }) -join "`n") }
+}
+$addA = Invoke-WsTool -ToolArgs @('-Name', 'houdini', '-Root', $wsA, '-ProtectedFiles', $wsKeep, '-SwitchHome', $wsHome)
+$addB = Invoke-WsTool -ToolArgs @('-Name', 'scratch', '-Root', $wsB, '-SwitchHome', $wsHome)
+$back = Read-PipelineSwitchWorkspaces -SwitchHome $wsHome
+$names = New-Object System.Collections.Generic.List[string]
+$rootAHit = $null
+foreach ($row in $back.Entries) {
+    [void]$names.Add([string]$row.Name)
+    if ([string]$row.Name -eq 'houdini') { $rootAHit = $row }
+}
+$filesOk = $false
+$fileShown = ''
+if ($null -ne $rootAHit -and $null -ne $rootAHit.PSObject.Properties['ProtectedFiles']) {
+    $keepFull = [System.IO.Path]::GetFullPath($wsKeep)
+    $rawFiles = $rootAHit.ProtectedFiles
+    $fileList = New-Object System.Collections.Generic.List[string]
+    if ($rawFiles -is [string]) { [void]$fileList.Add($rawFiles) }
+    elseif ($null -ne $rawFiles) { foreach ($file in $rawFiles) { [void]$fileList.Add([string]$file) } }
+    $fileShown = ($fileList.ToArray() -join '|')
+    foreach ($file in $fileList) {
+        if ([System.IO.Path]::GetFullPath($file).Equals($keepFull, [System.StringComparison]::OrdinalIgnoreCase)) { $filesOk = $true }
+    }
+}
+$roundOk = ($addA.Code -eq 0 -and $addA.Text -match 'WORKSPACE_REGISTER_OK name=houdini' -and $addB.Code -eq 0 -and $addB.Text -match 'WORKSPACE_REGISTER_OK name=scratch' -and $back.Ok -and (@($names) -contains 'houdini') -and (@($names) -contains 'scratch') -and $filesOk)
+$drop = Invoke-WsTool -ToolArgs @('-Name', 'scratch', '-Remove', '-SwitchHome', $wsHome)
+$afterDrop = Read-PipelineSwitchWorkspaces -SwitchHome $wsHome
+$left = @(@($afterDrop.Entries) | ForEach-Object { [string]$_.Name })
+$roundOk = $roundOk -and ($drop.Code -eq 0) -and ($drop.Text -match 'WORKSPACE_REMOVE_OK') -and $afterDrop.Ok -and (@($left) -contains 'houdini') -and -not (@($left) -contains 'scratch')
+Write-Case 'VAL_SWITCH_WORKSPACE_ROUNDTRIP' ([bool]$roundOk) ($addA.Text + ' | ' + $addB.Text + ' | ' + $drop.Text + ' left=' + ($left -join ',') + ' files=' + $fileShown + ' filesOk=' + $filesOk)
+$overlap = Invoke-WsTool -ToolArgs @('-Name', 'nested', '-Root', $wsNest, '-SwitchHome', $wsHome)
+$overlapJson = (@(
+        [ordered]@{ name = 'houdini'; root = $wsA; protected_files = @() },
+        [ordered]@{ name = 'nested'; root = $wsNest; protected_files = @() }
+    ) | ConvertTo-Json -Depth 4)
+Write-Utf8File (Join-Path $wsHome 'workspaces.json') ($overlapJson + "`n")
+$overlapRead = Read-PipelineSwitchWorkspaces -SwitchHome $wsHome
+$overlapOk = ($overlap.Code -eq 1 -and $overlap.Text -match 'WORKSPACE_REGISTER_REFUSE reason=EXTERNAL_WORKSPACE_INVALID' -and -not $overlapRead.Ok -and [string]$overlapRead.Reason -eq 'EXTERNAL_WORKSPACE_INVALID')
+Write-Case 'VAL_SWITCH_WORKSPACE_OVERLAP' ([bool]$overlapOk) ($overlap.Text + ' read=' + [string]$overlapRead.Reason)
+$cloneHome = Join-Path $wsBase 'clone-switch'
+New-Item -ItemType Directory -Force -Path $cloneHome | Out-Null
+$cloneJson = (@(
+        [ordered]@{ clone_path = $wsB; repo = 'fixture/one'; installation_id = 'a'; peer_installation_id = 'b' }
+    ) | ConvertTo-Json -Depth 4)
+if (-not $cloneJson.Trim().StartsWith('[')) { $cloneJson = '[' + $cloneJson.Trim() + ']' }
+Write-Utf8File (Join-Path $cloneHome 'installations.json') ($cloneJson + "`n")
+$cloneAdd = Invoke-WsTool -ToolArgs @('-Name', 'scratch', '-Root', $wsB, '-SwitchHome', $cloneHome)
+$cloneOk = ($cloneAdd.Code -eq 1 -and $cloneAdd.Text -match 'WORKSPACE_REGISTER_REFUSE reason=EXTERNAL_WORKSPACE_INVALID')
+Write-Case 'VAL_SWITCH_WORKSPACE_CLONE_OVERLAP' ([bool]$cloneOk) $cloneAdd.Text
+
 $faceScript = Join-Path $PSScriptRoot 'Show-PipelineSwitch.ps1'
 $faceOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $faceScript -SelfTest
 $faceText = (@($faceOut) | ForEach-Object { "$_" }) -join "`n"

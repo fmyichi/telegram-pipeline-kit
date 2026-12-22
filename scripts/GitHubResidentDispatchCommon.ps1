@@ -67,6 +67,12 @@ $script:GitHubResidentDispatchEditorProbeUrlOverride = ''
 # DISPATCH-028/029: resilience + lifecycle visibility notices (production: send for real).
 $script:GitHubResidentDispatchResilienceNotifyDryRun = $false
 $script:GitHubResidentDispatchLifecycleNotifyDryRun = $false
+# DISPATCH-085: fixture stand-in for getUpdates. Null in production.
+# Scriptblock: RepoRoot, Offset → { Ok; Reason; Updates }.
+$script:GitHubResidentDispatchTelegramPollInvoker = $null
+# DISPATCH-088: fixture stand-in for editMessageReplyMarkup. Null in production.
+# Scriptblock: RepoRoot, JobId, ChatId, MessageId, MarkupJson → { Ok; Reason }.
+$script:GitHubResidentDispatchReleaseKeyboardInvoker = $null
 
 $script:GitHubResidentDispatchPublicationDecisionCommon = Join-Path $PSScriptRoot 'PublicationDecisionCommon.ps1'
 if (Test-Path -LiteralPath $script:GitHubResidentDispatchPublicationDecisionCommon) {
@@ -375,6 +381,69 @@ function Test-GitHubResidentDispatchProcessAlive {
     catch {
         return $false
     }
+}
+
+# DISPATCH-084: freshness bound for dispatcher liveness. Dispatcher cycles are a few
+# seconds; the watchdog task repeats every 5 minutes, so two intervals are 600s.
+# 480s is inside that cap and far above one cycle.
+$script:GitHubResidentDispatcherStateFreshnessBoundSeconds = 480
+
+function Get-GitHubResidentDispatcherStateFreshnessBoundSeconds {
+    return [int]$script:GitHubResidentDispatcherStateFreshnessBoundSeconds
+}
+
+function Get-GitHubResidentDispatcherLiveness {
+    <#
+      DISPATCH-084: alive iff the lock file names a running pid AND state.json
+      updated_at is within the freshness bound. The process command line is not an input.
+      Kind: ALIVE, HUNG (live pid, stale or unreadable updated_at), DEAD (no lock or dead pid).
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [int]$FreshnessBoundSeconds = -1
+    )
+    $bound = $FreshnessBoundSeconds
+    if ($bound -lt 0) { $bound = (Get-GitHubResidentDispatcherStateFreshnessBoundSeconds) }
+    $none = {
+        param([string]$Kind, [string]$Reason, [int]$LockPid, [bool]$Fresh)
+        return [pscustomobject]@{
+            Kind = $Kind; Reason = $Reason; Pid = $LockPid; Fresh = $Fresh; BoundSeconds = $bound
+        }
+    }
+    $lockPath = Get-GitHubResidentDispatchLockPath -RepoRoot $RepoRoot
+    if (-not (Test-Path -LiteralPath $lockPath)) {
+        return (& $none 'DEAD' 'NO_LOCK' 0 $false)
+    }
+    $raw = ''
+    try { $raw = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 } catch { $raw = '' }
+    $lockPid = 0
+    if ($raw -match 'pid\s*=\s*(\d+)') { $lockPid = [int]$Matches[1] }
+    $pidAlive = Test-GitHubResidentDispatchProcessAlive -ProcessId $lockPid
+    $fresh = $false
+    $statePath = Get-GitHubResidentDispatchStatePath -RepoRoot $RepoRoot
+    if (Test-Path -LiteralPath $statePath) {
+        $updated = ''
+        try {
+            $st = Read-GitHubResidentDispatchState -RepoRoot $RepoRoot
+            $updated = [string](Get-GitHubResidentDispatchProp $st 'updated_at' '')
+        }
+        catch { $updated = '' }
+        if (-not [string]::IsNullOrWhiteSpace($updated)) {
+            try {
+                $parsed = [datetimeoffset]::Parse(
+                    $updated,
+                    [System.Globalization.CultureInfo]::InvariantCulture,
+                    [System.Globalization.DateTimeStyles]::RoundtripKind)
+                $age = ([datetimeoffset]::UtcNow - $parsed).TotalSeconds
+                if ($age -le $bound) { $fresh = $true }
+            }
+            catch { $fresh = $false }
+        }
+    }
+    if ($pidAlive -and $fresh) { return (& $none 'ALIVE' 'FRESH' $lockPid $true) }
+    if ($pidAlive) { return (& $none 'HUNG' 'STATE_STALE' $lockPid $false) }
+    $why = if ($lockPid -le 0) { 'LOCK_PID_MISSING' } else { 'PID_NOT_RUNNING' }
+    return (& $none 'DEAD' $why $lockPid $fresh)
 }
 
 function Acquire-GitHubResidentDispatchLock {
@@ -1606,8 +1675,21 @@ function Sync-GitHubResidentDispatchQueue {
             -ContentSha256 $sha -RepoRoot $RepoRoot
         if (-not $el.Eligible) {
             # DISPATCH-029 Change 6: durable one-line trace per paper blob (not enqueued).
-            [void](Write-GitHubResidentDispatchSyncIneligibleOnce -RepoRoot $RepoRoot -JobId $jid `
-                    -ContentSha256 $sha -Reason ([string]$el.Reason))
+            # DISPATCH-089 Section B: the same first judgment sends one Blocked notice.
+            $loggedIneligible = Write-GitHubResidentDispatchSyncIneligibleOnce -RepoRoot $RepoRoot -JobId $jid `
+                -ContentSha256 $sha -Reason ([string]$el.Reason)
+            if ($loggedIneligible) {
+                if (Test-GitHubResidentDispatchJobWasSelected -RepoRoot $RepoRoot -JobId $jid) {
+                    $shaShort = $sha.ToLowerInvariant()
+                    if ($shaShort.Length -gt 8) { $shaShort = $shaShort.Substring(0, 8) }
+                    Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                        ('SYNC_INELIGIBLE_NOTIFY job={0} reason={1} key={2} send={3}' -f $jid, [string]$el.Reason, $shaShort, 'SUPPRESSED_WAS_SELECTED'))
+                }
+                else {
+                    [void](Send-GitHubResidentDispatchSyncIneligibleNotice -RepoRoot $RepoRoot -JobId $jid `
+                            -ContentSha256 $sha -Reason ([string]$el.Reason))
+                }
+            }
             continue
         }
         # Do not re-queue same id+hash if intake already terminal for that hash.
@@ -2745,6 +2827,49 @@ function Send-GitHubResidentDispatchSelectionCleanlinessNotice {
     }
 }
 
+function Test-GitHubResidentDispatchForeignDirtIsParkedDeliverablesOnly {
+    <#
+      DISPATCH-090 Section 3: each foreign path is attributed to a parked job when
+      that job's parked context lists it as a paper allow path or a READY deliverable.
+      If any foreign path cannot be attributed, the Blocked notice stays.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [string[]]$ForeignPaths = @()
+    )
+    $paths = @($ForeignPaths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    if ($paths.Count -eq 0) { return $false }
+    $queue = Read-GitHubResidentDispatchQueue -RepoRoot $RepoRoot
+    $parked = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $queue -and $null -ne $queue.items) {
+        foreach ($it in @($queue.items)) {
+            if ([string]$it.status -eq 'parked' -and -not [string]::IsNullOrWhiteSpace([string]$it.job_id)) {
+                [void]$parked.Add([string]$it.job_id)
+            }
+        }
+    }
+    if ($parked.Count -eq 0) { return $false }
+    $contexts = @{}
+    foreach ($jid in @($parked)) {
+        $ctx = Get-GitHubResidentDispatchParkedJobContext -RepoRoot $RepoRoot -JobId $jid
+        if ([bool]$ctx.Ok) { $contexts[$jid] = $ctx }
+    }
+    if ($contexts.Count -eq 0) { return $false }
+    foreach ($p in $paths) {
+        $hit = $false
+        foreach ($jid in @($contexts.Keys)) {
+            $ctx = $contexts[$jid]
+            $allow = @(@($ctx.PaperTokens) + @($ctx.ReadyTokens))
+            if (Test-GitHubResidentDispatchDirtPathAllowed -RelPath $p -JobId $jid -AllowTokens $allow) {
+                $hit = $true
+                break
+            }
+        }
+        if (-not $hit) { return $false }
+    }
+    return $true
+}
+
 function Invoke-GitHubResidentDispatchSelectionCleanlinessGate {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,
@@ -2773,9 +2898,22 @@ function Invoke-GitHubResidentDispatchSelectionCleanlinessGate {
     Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
         ("SELECTION_CLEANLINESS_BLOCK job={0} reason={1} foreign={2}" -f `
                 $JobId, [string]$clean.Reason, ((@($clean.ForeignPaths) -join ','))))
-    $notify = Send-GitHubResidentDispatchSelectionCleanlinessNotice -RepoRoot $RepoRoot `
-        -JobId $JobId -Reason ([string]$clean.Reason) -ForeignPaths @($clean.ForeignPaths) `
-        -Detail ([string]$clean.Detail)
+    $notify = $null
+    $parkedOnly = $false
+    if ([string]$clean.Reason -eq 'WORKSPACE_FOREIGN_DIRT') {
+        $parkedOnly = Test-GitHubResidentDispatchForeignDirtIsParkedDeliverablesOnly -RepoRoot $RepoRoot `
+            -ForeignPaths @($clean.ForeignPaths)
+    }
+    if ($parkedOnly) {
+        Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+            ("SELECTION_CLEANLINESS_NOTIFY job={0} reason={1} send={2}" -f $JobId, [string]$clean.Reason, 'SUPPRESSED_PARKED_DELIVERABLES'))
+        $notify = [pscustomobject]@{ Ok = $true; Reason = 'SUPPRESSED_PARKED_DELIVERABLES'; Sent = $false }
+    }
+    else {
+        $notify = Send-GitHubResidentDispatchSelectionCleanlinessNotice -RepoRoot $RepoRoot `
+            -JobId $JobId -Reason ([string]$clean.Reason) -ForeignPaths @($clean.ForeignPaths) `
+            -Detail ([string]$clean.Detail)
+    }
     return [pscustomobject]@{
         Ok           = $false
         Reason       = [string]$clean.Reason
@@ -4994,14 +5132,17 @@ function Send-GitHubResidentDispatchLifecycleNotice {
     <#
       DISPATCH-029: park / execution-gate ack notices via lifecycle sender.
       Production default: send for real. CapturePath always written when DryRun or CaptureName set.
+      DISPATCH-084: optional ReplyMarkupJson is a release keyboard for one parked job.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,
-        [Parameter(Mandatory = $true)][ValidateSet('STARTED', 'COMPLETED', 'BLOCKED', 'FAILED')][string]$Kind,
+        [Parameter(Mandatory = $true)][ValidateSet('STARTED', 'COMPLETED', 'BLOCKED', 'FAILED', 'RELEASE_DECISION')][string]$Kind,
         [Parameter(Mandatory = $true)][string]$JobId,
         [Parameter(Mandatory = $true)][string]$Detail,
         [string]$CaptureName = 'lifecycle-notice.capture.json',
-        [string]$LogTag = 'LIFECYCLE_NOTIFY'
+        [string]$LogTag = 'LIFECYCLE_NOTIFY',
+        [string]$ReplyMarkupJson = '',
+        [switch]$RecordSentCoordinates
     )
     $capture = Join-Path (Get-GitHubResidentDispatchDir -RepoRoot $RepoRoot) $CaptureName
     $hereCommon = Split-Path -Parent $PSCommandPath
@@ -5020,6 +5161,11 @@ function Send-GitHubResidentDispatchLifecycleNotice {
             '-RepoRoot', $RepoRoot,
             '-CapturePath', $capture
         )
+        if (-not [string]::IsNullOrWhiteSpace($ReplyMarkupJson)) {
+            $markupArg = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($ReplyMarkupJson))
+            $arg += @('-ReplyMarkupJson', $markupArg)
+        }
+        if ($RecordSentCoordinates) { $arg += '-RecordSentCoordinates' }
         if ($dry) { $arg += '-DryRun' }
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
@@ -5256,6 +5402,44 @@ function Set-GitHubResidentDispatchSyncIneligibleLogged {
     return $p
 }
 
+function Test-GitHubResidentDispatchJobWasSelected {
+    <#
+      DISPATCH-090 Section 2: a refusal notice is only for a paper never taken up.
+      Was-selected signals, read at the sync verdict:
+      - dispatcher state selected_job_id (in flight)
+      - queue item status selected or parked
+      - intake record lifecycle, which is written only after the job is taken up
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$JobId
+    )
+    $state = Read-GitHubResidentDispatchState -RepoRoot $RepoRoot
+    if ([string](Get-GitHubResidentDispatchProp $state 'selected_job_id' '') -ceq $JobId) { return $true }
+    $queue = Read-GitHubResidentDispatchQueue -RepoRoot $RepoRoot
+    if ($null -ne $queue -and $null -ne $queue.items) {
+        foreach ($it in @($queue.items)) {
+            if ([string]$it.job_id -cne $JobId) { continue }
+            $st = [string]$it.status
+            if ($st -eq 'selected' -or $st -eq 'parked') { return $true }
+        }
+    }
+    if (Get-Command Read-JobIntakeJobRecord -ErrorAction SilentlyContinue) {
+        $rec = Read-JobIntakeJobRecord -RepoRoot $RepoRoot -JobId $JobId
+        if ($null -ne $rec) {
+            $life = ''
+            if (Get-Command Get-JobIntakeRecProp -ErrorAction SilentlyContinue) {
+                $life = [string](Get-JobIntakeRecProp $rec 'lifecycle')
+            }
+            elseif ($null -ne $rec.PSObject.Properties['lifecycle']) {
+                $life = [string]$rec.lifecycle
+            }
+            if (-not [string]::IsNullOrWhiteSpace($life)) { return $true }
+        }
+    }
+    return $false
+}
+
 function Write-GitHubResidentDispatchSyncIneligibleOnce {
     <#
       DISPATCH-029 Change 6: one SYNC_INELIGIBLE line per unique paper blob (content SHA).
@@ -5280,6 +5464,74 @@ function Write-GitHubResidentDispatchSyncIneligibleOnce {
     [void](Set-GitHubResidentDispatchSyncIneligibleLogged -RepoRoot $RepoRoot -ContentSha256 $sha `
             -JobId $JobId -Reason $Reason)
     return $true
+}
+
+function Send-GitHubResidentDispatchSyncIneligibleNotice {
+    <#
+      DISPATCH-089 Section B: one Blocked notice per paper blob.
+      Dedup is the existing sync-ineligible stamp, keyed by the paper content SHA.
+      The stamp survives a dispatcher restart. A changed paper has a new SHA and
+      notifies again. The SYNC_FF fingerprint file stores only the latest sync-ff
+      blockage and cannot key one notice per paper version.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$JobId,
+        [Parameter(Mandatory = $true)][string]$ContentSha256,
+        [Parameter(Mandatory = $true)][string]$Reason
+    )
+    $sha = ([string]$ContentSha256).Trim().ToLowerInvariant()
+    $short = $sha
+    if ($short.Length -gt 8) { $short = $short.Substring(0, 8) }
+    $detailText = ('[SYNC_INELIGIBLE] {0}' -f $Reason) + "`n" + ('Key: {0}' -f $short)
+    $capture = Join-Path (Get-GitHubResidentDispatchDir -RepoRoot $RepoRoot) ('sync-ineligible-notice-' + $short + '.capture.json')
+    $hereCommon = Split-Path -Parent $PSCommandPath
+    if ([string]::IsNullOrWhiteSpace($hereCommon)) { $hereCommon = (Get-Location).Path }
+    $sendPs1 = Join-Path $hereCommon 'Send-TelegramLifecycleNotification.ps1'
+    $dry = Test-GitHubResidentDispatchLifecycleNotifyDryRun
+    $sent = $false
+    $sendReason = 'SKIPPED_NO_SENDER'
+    if (Test-Path -LiteralPath $sendPs1) {
+        $arg = @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            '-File', $sendPs1,
+            '-Kind', 'BLOCKED',
+            '-JobId', $JobId,
+            '-Detail', $detailText,
+            '-RepoRoot', $RepoRoot,
+            '-CapturePath', $capture
+        )
+        if ($dry) { $arg += '-DryRun' }
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+        $psi.Arguments = (Format-GitHubResidentDispatchProcessArguments -ArgList $arg)
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+        $null = $proc.StandardOutput.ReadToEnd()
+        $null = $proc.StandardError.ReadToEnd()
+        [void]$proc.WaitForExit()
+        $code = [int]$proc.ExitCode
+        $ErrorActionPreference = $prevEap
+        if ($code -eq 0) {
+            $sent = $true
+            $sendReason = $(if ($dry) { 'DRY_RUN_CAPTURED' } else { 'SENT' })
+        }
+        else {
+            $sendReason = 'SEND_FAILED_' + $code
+        }
+    }
+    Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+        ('SYNC_INELIGIBLE_NOTIFY job={0} reason={1} key={2} send={3}' -f $JobId, $Reason, $short, $sendReason))
+    return [pscustomobject]@{
+        Ok = $true; Reason = $sendReason; Sent = $sent; CapturePath = $capture; Key = $short
+    }
 }
 
 function Close-GitHubResidentDispatchExecutionGateMessages {
@@ -5649,6 +5901,54 @@ function Test-GitHubResidentDispatchPathRawBytesMatchTipBlob {
     }
 }
 
+function Get-GitHubResidentDispatchLiveReadyOwnedPaths {
+    <#
+      DISPATCH-082: paths a live READY still awaiting finalization lists.
+      Sync fast-forward must not treat them as FOREIGN_DIRT and must not
+      rewrite their bytes. The dispatcher loads JobIntake before this file.
+    #>
+    param([Parameter(Mandatory = $true)][string]$RepoRoot)
+    $owned = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    $add = {
+        param([string]$Rel)
+        $n = Normalize-GitHubResidentDispatchRelPath ([string]$Rel)
+        if ([string]::IsNullOrWhiteSpace($n)) { return }
+        $k = $n.ToLowerInvariant()
+        if ($seen.ContainsKey($k)) { return }
+        $seen[$k] = $true
+        [void]$owned.Add($n)
+    }
+    if (-not (Get-Command Get-JobIntakeRoot -ErrorAction SilentlyContinue)) { return @() }
+    if (-not (Get-Command Read-JobIntakeJsonFile -ErrorAction SilentlyContinue)) { return @() }
+    $jobsDir = Join-Path (Get-JobIntakeRoot -RepoRoot $RepoRoot) 'jobs'
+    if (-not (Test-Path -LiteralPath $jobsDir)) { return @() }
+    foreach ($file in @(Get-ChildItem -LiteralPath $jobsDir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        $rec = Read-JobIntakeJsonFile -Path $file.FullName
+        if ($null -eq $rec) { continue }
+        $life = [string](Get-GitHubResidentDispatchProp $rec 'lifecycle' '')
+        if ($life -ne 'AWAITING_PUBLICATION_DECISION' -and $life -ne 'FINALIZING') { continue }
+        $done = Get-GitHubResidentDispatchProp $rec 'post_approval_runner_done' $false
+        if ($done -eq $true -or [string]$done -eq 'True' -or [string]$done -eq 'true') { continue }
+        & $add ([string](Get-GitHubResidentDispatchProp $rec 'post_approval_report_rel' ''))
+        foreach ($key in @('changed_paths', 'allow_paths', 'approval_finalize_allow_paths')) {
+            $raw = Get-GitHubResidentDispatchProp $rec $key $null
+            foreach ($one in @($raw)) {
+                if ($null -eq $one) { continue }
+                & $add ([string]$one)
+            }
+        }
+        $jobId = [string](Get-GitHubResidentDispatchProp $rec 'job_id' '')
+        if (-not [string]::IsNullOrWhiteSpace($jobId) -and
+            (Get-Command Get-GitHubResidentDispatchParkedReadyAllowTokens -ErrorAction SilentlyContinue)) {
+            foreach ($tok in @(Get-GitHubResidentDispatchParkedReadyAllowTokens -RepoRoot $RepoRoot -JobId $jobId)) {
+                & $add ([string]$tok)
+            }
+        }
+    }
+    return @($owned.ToArray())
+}
+
 function Invoke-GitHubResidentDispatchSyncFastForward {
     <#
       DISPATCH-007: after Sync, before Select — advance the served clone to origin/main
@@ -5741,11 +6041,17 @@ function Invoke-GitHubResidentDispatchSyncFastForward {
 
     $removable = New-Object System.Collections.Generic.List[string]
     $blockPaths = New-Object System.Collections.Generic.List[string]
+    $ownedReady = @{}
+    foreach ($ownedPath in @(Get-GitHubResidentDispatchLiveReadyOwnedPaths -RepoRoot $RepoRoot)) {
+        $ownedReady[((Normalize-GitHubResidentDispatchRelPath $ownedPath).ToLowerInvariant())] = $true
+    }
     foreach ($ent in @($porc.Entries)) {
         $p = [string]$ent.Path
         $pn = (Normalize-GitHubResidentDispatchRelPath $p).ToLowerInvariant()
         # Served-clone bookkeeping (gitignored in production installs; fixtures may surface it).
         if ($pn -eq '.pipeline-local' -or $pn.StartsWith('.pipeline-local/')) { continue }
+        # DISPATCH-082: a live READY's own deliverables stay on disk and do not block the advance.
+        if ($ownedReady.ContainsKey($pn)) { continue }
         if ([bool]$ent.Untracked) {
             $cmp = Test-GitHubResidentDispatchPathRawBytesMatchTipBlob -RepoRoot $RepoRoot `
                 -TipSha $tipSha -RelPath $p
@@ -6185,6 +6491,232 @@ function Invoke-GitHubResidentOutcomeMaintenance {
     }
 }
 
+function Parse-PublicationReleaseCallback([string]$Data) {
+    # DISPATCH-086: one definition, inside the resident load set. No other dependency.
+    if ([string]::IsNullOrWhiteSpace($Data)) {
+        return [pscustomobject]@{ Ok = $false; Action = ''; Token = '' }
+    }
+    if ($Data -notmatch '^(yp|yd):([a-f0-9]{16})$') {
+        return [pscustomobject]@{ Ok = $false; Action = ''; Token = '' }
+    }
+    $action = if ($Matches[1] -eq 'yp') { 'publish' } else { 'discard' }
+    return [pscustomobject]@{ Ok = $true; Action = $action; Token = $Matches[2] }
+}
+
+function Import-GitHubResidentDispatchReleaseReceiver {
+    <#
+      Dot-source the callback receiver for Process-CallbackUpdate. Does not run its poll loop.
+      Definitions are copied to script scope: a dot-source inside this function would
+      otherwise disappear when the function returns.
+    #>
+    if (Get-Command Process-CallbackUpdate -ErrorAction SilentlyContinue) { return $true }
+    $recv = Join-Path $script:GitHubResidentDispatchScriptDir 'Receive-TelegramApprovals.ps1'
+    if (-not (Test-Path -LiteralPath $recv)) { return $false }
+    $before = @{}
+    foreach ($c in @(Get-Command -CommandType Function -ErrorAction SilentlyContinue)) {
+        $before[$c.Name] = $true
+    }
+    $prev = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Stop'
+        . $recv -FunctionsOnly
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
+    foreach ($c in @(Get-Command -CommandType Function -ErrorAction SilentlyContinue)) {
+        if (-not $before.ContainsKey($c.Name)) {
+            Set-Item -Path ('function:script:' + $c.Name) -Value $c.ScriptBlock
+        }
+    }
+    return [bool](Get-Command Process-CallbackUpdate -ErrorAction SilentlyContinue)
+}
+
+function Get-GitHubResidentDispatchParkedReleaseJobIds {
+    <#
+      Jobs the resident cycle may hear a release tap for: queue status parked,
+      or intake still at AWAITING_PUBLICATION_DECISION, and a live offer file.
+    #>
+    param([Parameter(Mandatory = $true)][string]$RepoRoot)
+    $ids = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    $add = {
+        param([string]$JobId)
+        if ([string]::IsNullOrWhiteSpace($JobId)) { return }
+        if ($seen.ContainsKey($JobId)) { return }
+        if ($null -eq (Read-PublicationReleaseOffer -RepoRoot $RepoRoot -JobId $JobId)) { return }
+        $seen[$JobId] = $true
+        [void]$ids.Add($JobId)
+    }
+    $queue = Read-GitHubResidentDispatchQueue -RepoRoot $RepoRoot
+    foreach ($it in @($queue.items)) {
+        if ([string](Get-GitHubResidentDispatchProp $it 'status' '') -eq 'parked') {
+            & $add ([string](Get-GitHubResidentDispatchProp $it 'job_id' ''))
+        }
+    }
+    if (Get-Command Get-JobIntakeRoot -ErrorAction SilentlyContinue) {
+        $jobsDir = Join-Path (Get-JobIntakeRoot -RepoRoot $RepoRoot) 'jobs'
+        if (Test-Path -LiteralPath $jobsDir) {
+            foreach ($file in @(Get-ChildItem -LiteralPath $jobsDir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+                $rec = $null
+                if (Get-Command Read-JobIntakeJsonFile -ErrorAction SilentlyContinue) {
+                    $rec = Read-JobIntakeJsonFile -Path $file.FullName
+                }
+                if ($null -eq $rec) { continue }
+                $life = [string](Get-GitHubResidentDispatchProp $rec 'lifecycle' '')
+                if ($life -ne 'AWAITING_PUBLICATION_DECISION') { continue }
+                & $add ([string](Get-GitHubResidentDispatchProp $rec 'job_id' ''))
+            }
+        }
+    }
+    return @($ids.ToArray())
+}
+
+function Invoke-GitHubResidentDispatchTelegramCallbackPoll {
+    <#
+      DISPATCH-085: the same getUpdates callback channel the approval receiver uses.
+      Offset is the approval-gate telegram_offset. Timeout is 0 so the resident
+      cycle does not long-poll. A fixture may set GitHubResidentDispatchTelegramPollInvoker.
+    #>
+    param([Parameter(Mandatory = $true)][string]$RepoRoot)
+    $offset = [int64]0
+    if (Get-Command Read-ApprovalState -ErrorAction SilentlyContinue) {
+        try {
+            $st = Read-ApprovalState -Path (Get-ApprovalStatePath -Repo $RepoRoot)
+            if ($null -ne $st -and $null -ne $st.telegram_offset) { $offset = [int64]$st.telegram_offset }
+        }
+        catch { $offset = [int64]0 }
+    }
+    if ($null -ne $script:GitHubResidentDispatchTelegramPollInvoker) {
+        $polled = & $script:GitHubResidentDispatchTelegramPollInvoker $RepoRoot $offset
+        $updates = @()
+        if ($null -ne $polled -and $null -ne $polled.PSObject.Properties['Updates']) {
+            $updates = @($polled.Updates)
+        }
+        $ok = $false
+        $reason = 'POLL_INVOKER'
+        if ($null -ne $polled) {
+            if ($null -ne $polled.PSObject.Properties['Ok']) { $ok = [bool]$polled.Ok }
+            if ($null -ne $polled.PSObject.Properties['Reason']) { $reason = [string]$polled.Reason }
+        }
+        return [pscustomobject]@{ Ok = $ok; Reason = $reason; Updates = $updates; Offset = $offset }
+    }
+    if (-not (Get-Command Get-PipelineEnvValue -ErrorAction SilentlyContinue) -or
+        -not (Get-Command Invoke-TelegramApiGet -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'TELEGRAM_HELPER_MISSING'; Updates = @(); Offset = $offset }
+    }
+    $token = [string](Get-PipelineEnvValue -Name 'TELEGRAM_BOT_TOKEN')
+    $chat = [string](Get-PipelineEnvValue -Name 'TELEGRAM_CHAT_ID')
+    if ([string]::IsNullOrWhiteSpace($token) -or [string]::IsNullOrWhiteSpace($chat)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'TELEGRAM_ENV_MISSING'; Updates = @(); Offset = $offset }
+    }
+    $query = @{
+        timeout         = '0'
+        limit           = '50'
+        allowed_updates = '["callback_query"]'
+    }
+    if ($offset -gt 0) { $query['offset'] = [string]$offset }
+    try {
+        $resp = Invoke-TelegramApiGet -Token $token -Method 'getUpdates' -Query $query -TimeoutMs 10000
+    }
+    catch {
+        return [pscustomobject]@{ Ok = $false; Reason = 'TELEGRAM_HTTP_ERROR'; Updates = @(); Offset = $offset }
+    }
+    if (-not $resp -or $resp.ok -ne $true) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'TELEGRAM_API_NOT_OK'; Updates = @(); Offset = $offset }
+    }
+    return [pscustomobject]@{ Ok = $true; Reason = 'POLLED'; Updates = @($resp.result); Offset = $offset }
+}
+
+function Invoke-GitHubResidentDispatchParkedReleaseReceive {
+    <#
+      DISPATCH-085: one resident-cycle pass. Release taps call
+      Invoke-PublicationReleaseFromTelegram (shared decision functions).
+      An execution-approval callback is left unconsumed for the continuation.
+    #>
+    param([Parameter(Mandatory = $true)][string]$RepoRoot)
+    $root = (Resolve-Path -LiteralPath $RepoRoot).Path
+    $parked = @(Get-GitHubResidentDispatchParkedReleaseJobIds -RepoRoot $root)
+    if ($parked.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $true; Reason = 'NO_PARKED_JOB'; Consumed = 0; Held = $false }
+    }
+    if (-not (Import-GitHubResidentDispatchReleaseReceiver)) {
+        Write-GitHubResidentDispatchLog -RepoRoot $root -Message 'PARKED_RELEASE_RECEIVE_FAILED reason=RECEIVER_MISSING'
+        return [pscustomobject]@{ Ok = $false; Reason = 'RECEIVER_MISSING'; Consumed = 0; Held = $false }
+    }
+    $chat = ''
+    $user = ''
+    if (Get-Command Get-PipelineEnvValue -ErrorAction SilentlyContinue) {
+        $chat = [string](Get-PipelineEnvValue -Name 'TELEGRAM_CHAT_ID')
+        $user = [string](Get-PipelineEnvValue -Name 'TELEGRAM_ALLOWED_USER_ID')
+    }
+    if ([string]::IsNullOrWhiteSpace($chat)) {
+        Write-GitHubResidentDispatchLog -RepoRoot $root -Message 'PARKED_RELEASE_RECEIVE_SKIPPED reason=TELEGRAM_ENV_MISSING'
+        return [pscustomobject]@{ Ok = $false; Reason = 'TELEGRAM_ENV_MISSING'; Consumed = 0; Held = $false }
+    }
+    $poll = Invoke-GitHubResidentDispatchTelegramCallbackPoll -RepoRoot $root
+    if (-not [bool]$poll.Ok) {
+        Write-GitHubResidentDispatchLog -RepoRoot $root -Message (
+            'PARKED_RELEASE_RECEIVE_SKIPPED reason=' + [string]$poll.Reason)
+        return [pscustomobject]@{ Ok = $false; Reason = [string]$poll.Reason; Consumed = 0; Held = $false }
+    }
+    $statePath = Get-ApprovalStatePath -Repo $root
+    $state = Read-ApprovalState -Path $statePath
+    $offset = [int64]$state.telegram_offset
+    $selected = ''
+    if ($parked.Count -eq 1) { $selected = [string]$parked[0] }
+    $consumed = 0
+    $held = $false
+    $holdReason = ''
+    $advanceTo = $offset
+    foreach ($u in @($poll.Updates)) {
+        if ($null -eq $u -or $null -eq $u.update_id) {
+            $held = $true
+            $holdReason = 'UPDATE_UNREADABLE'
+            break
+        }
+        $uid = [int64]$u.update_id
+        if ($uid -lt $offset) { continue }
+        $data = ''
+        $cq = $null
+        if ($null -ne $u.PSObject.Properties['callback_query']) { $cq = $u.callback_query }
+        if ($null -ne $cq -and $null -ne $cq.PSObject.Properties['data']) { $data = [string]$cq.data }
+        $rel = Parse-PublicationReleaseCallback -Data $data
+        if (-not [bool]$rel.Ok) {
+            $held = $true
+            $holdReason = 'NOT_RELEASE_CALLBACK'
+            break
+        }
+        $sel = $selected
+        if ($parked.Count -ne 1) {
+            $offer = Find-PublicationReleaseOfferByToken -RepoRoot $root -Action ([string]$rel.Action) -Token ([string]$rel.Token)
+            $offerJob = ''
+            if ($null -ne $offer) { $offerJob = [string]$offer.job_id }
+            if (-not [string]::IsNullOrWhiteSpace($offerJob) -and ($parked -contains $offerJob)) {
+                $sel = $offerJob
+            }
+            elseif ($parked.Count -gt 0) { $sel = [string]$parked[0] }
+        }
+        $null = Process-CallbackUpdate -State $state -Update $u -ExpectedChatId $chat -AllowedUserId $user `
+            -Token '' -DoAnswer:$false -ResolveLiveSha { param($JobId) return '' } `
+            -RepoRoot $root -SelectedJobId $sel
+        $consumed++
+        $next = $uid + 1
+        if ($next -gt $advanceTo) { $advanceTo = $next }
+    }
+    if ($advanceTo -gt [int64]$state.telegram_offset) {
+        $state.telegram_offset = $advanceTo
+        Save-ApprovalState -Path $statePath -State $state
+    }
+    Write-GitHubResidentDispatchLog -RepoRoot $root -Message (
+        'PARKED_RELEASE_RECEIVE parked={0} consumed={1} held={2} hold_reason={3}' -f `
+            ($parked -join ','), $consumed, $held, $holdReason)
+    return [pscustomobject]@{
+        Ok = $true; Reason = 'RECEIVED'; Consumed = $consumed; Held = $held; HoldReason = $holdReason
+        Parked = @($parked)
+    }
+}
+
 function Invoke-GitHubResidentDispatchCycle {
     param([Parameter(Mandatory = $true)][string]$RepoRoot)
     $state = Read-GitHubResidentDispatchState -RepoRoot $RepoRoot
@@ -6203,6 +6735,16 @@ function Invoke-GitHubResidentDispatchCycle {
     }
     # Finding 3: startup/resume sweep so a prior terminal Job's leftover cannot meet the next Finalize.
     [void](Invoke-GitHubResidentDispatchMaterializedInboxSweep -RepoRoot $RepoRoot -Reason 'startup_sweep')
+    # DISPATCH-085: hear a parked job's release tap in this process. The continuation has already exited.
+    $releaseRecv = $null
+    try {
+        $releaseRecv = Invoke-GitHubResidentDispatchParkedReleaseReceive -RepoRoot $RepoRoot
+    }
+    catch {
+        Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+            'PARKED_RELEASE_RECEIVE_FAILED reason=THREW detail=' + $_.Exception.Message)
+        $releaseRecv = [pscustomobject]@{ Ok = $false; Reason = 'THREW'; Consumed = 0; Held = $false }
+    }
     $obs = Observe-GitHubResidentDispatchSelected -RepoRoot $RepoRoot
     $sync = Sync-GitHubResidentDispatchQueue -RepoRoot $RepoRoot
     if (-not $sync.Ok) {
@@ -6223,6 +6765,7 @@ function Invoke-GitHubResidentDispatchCycle {
         SyncFf  = $ff
         Outcome = $outcome
         Select  = $sel
+        Release = $releaseRecv
     }
 }
 
@@ -6550,12 +7093,15 @@ function Publish-GitHubResidentReadyJobDecision {
     <#
       Operator-only (DISPATCH-027): record the local publication decision for a parked Job.
       Verifies parked lifecycle, READY fingerprint == the parked one, and that workspace dirt
-      is exactly this Job's deliverables. Never starts processes, never runs the Finalizer.
+      is exactly this Job's deliverables.
+      DISPATCH-082: a job Blocked on drift is rebased onto current main when the recorded
+      deliverable fingerprint still matches disk, then finalized. A mismatch is refused.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,
         [Parameter(Mandatory = $true)][string]$JobId,
-        [string]$ReadyFingerprint = ''
+        [string]$ReadyFingerprint = '',
+        [string]$DecisionSource = ''
     )
     $root = (Resolve-Path -LiteralPath $RepoRoot).Path
     if (-not (Get-Command Write-PublicationDecisionRecord -ErrorAction SilentlyContinue) -or
@@ -6609,8 +7155,128 @@ function Publish-GitHubResidentReadyJobDecision {
     if (@($split.Deliverables | Where-Object { ([string]$_).ToLowerInvariant() -ne $reportLow }).Count -lt 1) {
         return [pscustomobject]@{ Ok = $false; Reason = 'NO_DELIVERABLES'; Detail = '' }
     }
+    $recordedDelivEarly = ([string](Get-GitHubResidentDispatchProp $ctx.Rec 'post_approval_deliverable_fingerprint' '')).Trim().ToLowerInvariant()
+    if (-not [string]::IsNullOrWhiteSpace($recordedDelivEarly)) {
+        if (-not (Get-Command Get-FinalizerDeliverableFingerprint -ErrorAction SilentlyContinue)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'HELPER_MISSING'; Detail = 'deliverable_fingerprint' }
+        }
+        $allowEarly = @()
+        if ($ready.ContainsKey('allow_paths')) { $allowEarly = @($ready['allow_paths']) }
+        $nowDelivEarly = ([string](Get-FinalizerDeliverableFingerprint -RepoRoot $root -Paths $allowEarly -ExcludeRel ([string]$ctx.ReportRel))).Trim().ToLowerInvariant()
+        if ($nowDelivEarly -ne $recordedDelivEarly) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'DELIVERABLE_FINGERPRINT_MISMATCH'; Detail = 'deliverable_bytes_changed' }
+        }
+    }
+    $blockedRaw = Get-GitHubResidentDispatchProp $ctx.Rec 'post_approval_blocked' $false
+    $isBlocked = ($blockedRaw -eq $true -or [string]$blockedRaw -eq 'True' -or [string]$blockedRaw -eq 'true')
+    $boundedRaw = Get-GitHubResidentDispatchProp $ctx.Rec 'finalization_wait_bounded' $false
+    $isBounded = ($boundedRaw -eq $true -or [string]$boundedRaw -eq 'True' -or [string]$boundedRaw -eq 'true')
+    $blockReason = [string](Get-GitHubResidentDispatchProp $ctx.Rec 'post_approval_block_reason' '')
+    $driftBlocked = $isBounded -or ($isBlocked -and $blockReason -eq 'BASE_SHA_DRIFT')
+    if ($driftBlocked) {
+        $recordedDeliv = ([string](Get-GitHubResidentDispatchProp $ctx.Rec 'post_approval_deliverable_fingerprint' '')).Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($recordedDeliv)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'DELIVERABLE_FINGERPRINT_MISSING'; Detail = '' }
+        }
+        if (-not (Get-Command Get-FinalizerDeliverableFingerprint -ErrorAction SilentlyContinue)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'HELPER_MISSING'; Detail = 'deliverable_fingerprint' }
+        }
+        $allowNow = @()
+        if ($ready.ContainsKey('allow_paths')) { $allowNow = @($ready['allow_paths']) }
+        $nowDeliv = ([string](Get-FinalizerDeliverableFingerprint -RepoRoot $root -Paths $allowNow -ExcludeRel ([string]$ctx.ReportRel))).Trim().ToLowerInvariant()
+        if ($nowDeliv -ne $recordedDeliv) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'DELIVERABLE_FINGERPRINT_MISMATCH'; Detail = 'deliverable_bytes_changed' }
+        }
+        $tip = Get-GitHubResidentDispatchOriginTipSha -RepoRoot $root
+        if (-not [bool]$tip.Ok -or [string]::IsNullOrWhiteSpace([string]$tip.Sha)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'CANONICAL_TIP_UNREADABLE'; Detail = [string]$tip.Reason }
+        }
+        $tipSha = ([string]$tip.Sha).Trim().ToLowerInvariant()
+        $headNow = Invoke-GitHubResidentDispatchGit -RepoRoot $root -GitArgs @('rev-parse', 'HEAD')
+        if ($headNow.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace([string]$headNow.Text)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'HEAD_RESOLVE_FAILED'; Detail = [string]$headNow.Text }
+        }
+        $headSha = ([string]$headNow.Text).Trim().ToLowerInvariant()
+        if ($headSha -ne $tipSha) {
+            $anc = Test-GitHubResidentDispatchRefAncestry -RepoRoot $root -Ancestor $headSha -Descendant $tipSha
+            if (-not [bool]$anc.Ok) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'BASE_SHA_DRIFT'; Detail = [string]$anc.Reason }
+            }
+            $ff = Invoke-GitHubResidentDispatchGit -RepoRoot $root -GitArgs @('merge', '--ff-only', $tipSha)
+            $headAfter = Invoke-GitHubResidentDispatchGit -RepoRoot $root -GitArgs @('rev-parse', 'HEAD')
+            $afterSha = ''
+            if ($headAfter.ExitCode -eq 0) { $afterSha = ([string]$headAfter.Text).Trim().ToLowerInvariant() }
+            if ($ff.ExitCode -ne 0 -or $afterSha -ne $tipSha) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'FF_REFUSED'; Detail = [string]$ff.Text }
+            }
+        }
+        $reportText = [System.IO.File]::ReadAllText($reportFull)
+        if ($reportText -notmatch '(?m)^expected_base_sha:\s*\S+') {
+            return [pscustomobject]@{ Ok = $false; Reason = 'EXPECTED_BASE_MISSING'; Detail = '' }
+        }
+        $rewritten = [regex]::Replace($reportText, '(?m)^expected_base_sha:\s*\S+', ('expected_base_sha: ' + $tipSha), 1)
+        $utf8Ready = New-Object System.Text.UTF8Encoding $true
+        [System.IO.File]::WriteAllText($reportFull, $rewritten, $utf8Ready)
+        $raw2 = Get-Content -LiteralPath $reportFull -Raw -Encoding UTF8
+        $parsed2 = Parse-ReadyForFinalizeReport -ReportText $raw2 -ExpectedJobId $JobId `
+            -ExpectedWorkspace (Get-FinalizerNormalizedPath $root) -ExpectedRepo $script:PipelineFinalizerExpectedRepo
+        if (-not $parsed2.Ok) {
+            return [pscustomobject]@{ Ok = $false; Reason = ('READY_' + [string]$parsed2.Reason); Detail = 'rebase' }
+        }
+        $ready2 = @{}
+        foreach ($k in $parsed2.Data.Keys) { $ready2[$k] = $parsed2.Data[$k] }
+        $fp = (Get-ReadyFingerprint -Ready $ready2).ToLowerInvariant()
+        if (-not (Get-Command Invoke-JobPostApprovalContinuationForJob -ErrorAction SilentlyContinue)) {
+            $cont = Join-Path $PSScriptRoot 'JobPostApprovalContinuationCommon.ps1'
+            if (-not (Test-Path -LiteralPath $cont)) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'HELPER_MISSING'; Detail = 'continuation' }
+            }
+            . $cont
+        }
+        $recNow = Read-JobIntakeJobRecord -RepoRoot $root -JobId $JobId
+        [void](Save-JobPostApprovalContinuationPatch -RepoRoot $root -JobId $JobId -Rec $recNow -Patch @{
+                post_approval_ready_fingerprint       = $fp
+                post_approval_blocked                 = $false
+                post_approval_block_reason            = ''
+                finalization_wait_count               = 0
+                finalization_wait_fingerprint         = ''
+                finalization_wait_bounded             = $false
+            })
+        $decisionSource = [string]$DecisionSource
+        if ([string]::IsNullOrWhiteSpace($decisionSource)) {
+        $decPathExisting = Get-PublicationDecisionPath $root $JobId
+        if (Test-Path -LiteralPath $decPathExisting) {
+            try {
+                $oldDec = Get-Content -LiteralPath $decPathExisting -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($null -ne $oldDec.PSObject.Properties['decision_source']) {
+                    $decisionSource = [string]$oldDec.decision_source
+                }
+            }
+            catch { $decisionSource = '' }
+        }
+        }
+        $path = Write-PublicationDecisionRecord -RepoRoot $root -JobId $JobId -ReadyFingerprint $fp `
+            -JobSha256 ([string]$ctx.LiveSha) -ReportRel ([string]$ctx.ReportRel) -DecisionSource $decisionSource
+        $run = Invoke-JobPostApprovalContinuationForJob -RepoRoot $root -JobId $JobId `
+            -Rec (Read-JobIntakeJobRecord -RepoRoot $root -JobId $JobId)
+        Write-GitHubResidentDispatchLog -RepoRoot $root -Message (
+            'PUBLISH_REBASE job={0} tip={1} ready_fp={2} status={3} reason={4}' -f `
+                $JobId, $tipSha, $fp, [string]$run.Status, [string]$run.Reason)
+        if ([string]$run.Status -ne 'VERIFIED') {
+            return [pscustomobject]@{
+                Ok = $false; Reason = [string]$run.Reason; Detail = [string]$run.Status
+                JobId = $JobId; ReadyFingerprint = $fp; DecisionPath = $path
+                Deliverables = @($split.Deliverables)
+            }
+        }
+        return [pscustomobject]@{
+            Ok = $true; Reason = 'PUBLISH_REBASE_FINALIZED'; Detail = ''
+            JobId = $JobId; ReadyFingerprint = $fp; DecisionPath = $path
+            Deliverables = @($split.Deliverables)
+        }
+    }
     $path = Write-PublicationDecisionRecord -RepoRoot $root -JobId $JobId -ReadyFingerprint $fp `
-        -JobSha256 ([string]$ctx.LiveSha) -ReportRel ([string]$ctx.ReportRel)
+        -JobSha256 ([string]$ctx.LiveSha) -ReportRel ([string]$ctx.ReportRel) -DecisionSource $DecisionSource
     Write-GitHubResidentDispatchLog -RepoRoot $root -Message (
         'PUBLISH_DECISION job={0} hash={1} ready_fp={2}' -f $JobId, [string]$ctx.LiveSha, $fp)
     return [pscustomobject]@{
@@ -6618,6 +7284,210 @@ function Publish-GitHubResidentReadyJobDecision {
         JobId = $JobId; ReadyFingerprint = $fp; DecisionPath = $path
         Deliverables = @($split.Deliverables)
     }
+}
+
+function Get-PublicationReleaseOfferDir {
+    param([Parameter(Mandatory = $true)][string]$RepoRoot)
+    $dir = Join-Path (Get-GitHubResidentDispatchDir -RepoRoot $RepoRoot) 'publication-release-offers'
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    return $dir
+}
+
+function Get-PublicationReleaseOfferPath {
+    param([Parameter(Mandatory = $true)][string]$RepoRoot, [Parameter(Mandatory = $true)][string]$JobId)
+    return (Join-Path (Get-PublicationReleaseOfferDir -RepoRoot $RepoRoot) ($JobId + '.json'))
+}
+
+function New-PublicationReleaseToken {
+    $bytes = New-Object byte[] 8
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) }
+    finally { $rng.Dispose() }
+    return ([System.BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant())
+}
+
+function Read-PublicationReleaseOffer {
+    param([Parameter(Mandatory = $true)][string]$RepoRoot, [Parameter(Mandatory = $true)][string]$JobId)
+    if (-not (Get-Command Test-PublicationDecisionJobIdSafe -ErrorAction SilentlyContinue)) { return $null }
+    if (-not (Test-PublicationDecisionJobIdSafe $JobId)) { return $null }
+    $path = Get-PublicationReleaseOfferPath -RepoRoot $RepoRoot -JobId $JobId
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try { return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    catch { return $null }
+}
+
+function Find-PublicationReleaseOfferByToken {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$Action,
+        [Parameter(Mandatory = $true)][string]$Token
+    )
+    $dir = Get-PublicationReleaseOfferDir -RepoRoot $RepoRoot
+    $field = if ($Action -eq 'publish') { 'publish_token' } else { 'discard_token' }
+    foreach ($file in @(Get-ChildItem -LiteralPath $dir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        try {
+            $obj = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+        }
+        catch { continue }
+        if ($null -eq $obj) { continue }
+        $got = ''
+        if ($null -ne $obj.PSObject.Properties[$field]) { $got = [string]$obj.$field }
+        if ($got -eq $Token) { return $obj }
+    }
+    return $null
+}
+
+function Get-PublicationReleaseReplyMarkupJson {
+    param([Parameter(Mandatory = $true)][string]$PublishToken, [Parameter(Mandatory = $true)][string]$DiscardToken)
+    $markup = @{
+        inline_keyboard = @(
+            ,@(
+                @{ text = 'Publish'; callback_data = ('yp:' + $PublishToken) },
+                @{ text = 'Discard'; callback_data = ('yd:' + $DiscardToken) }
+            )
+        )
+    }
+    return ($markup | ConvertTo-Json -Compress -Depth 6)
+}
+
+function Send-PublicationReleaseOffer {
+    <#
+      DISPATCH-084: one live Publish/Discard offer for this parked job.
+      A later call for the same job replaces the tokens. The park sentence is unchanged;
+      this is the dedicated notice immediately after it.
+    #>
+    param([Parameter(Mandatory = $true)][string]$RepoRoot, [Parameter(Mandatory = $true)][string]$JobId)
+    $root = (Resolve-Path -LiteralPath $RepoRoot).Path
+    $ctx = Get-GitHubResidentDispatchParkedJobContext -RepoRoot $root -JobId $JobId
+    if (-not [bool]$ctx.Ok) {
+        return [pscustomobject]@{ Ok = $false; Reason = [string]$ctx.Reason; JobId = $JobId }
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$ctx.RecordedFingerprint)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'READY_FINGERPRINT_MISSING'; JobId = $JobId }
+    }
+    $publishToken = New-PublicationReleaseToken
+    $discardToken = New-PublicationReleaseToken
+    $rec = [ordered]@{
+        job_id            = $JobId
+        ready_fingerprint = ([string]$ctx.RecordedFingerprint).ToLowerInvariant()
+        publish_token     = $publishToken
+        discard_token     = $discardToken
+        created_at        = (Get-GitHubResidentDispatchUtcNow).ToString('o')
+    }
+    $path = Get-PublicationReleaseOfferPath -RepoRoot $root -JobId $JobId
+    Save-GitHubResidentDispatchJson -Path $path -Object $rec
+    $markup = Get-PublicationReleaseReplyMarkupJson -PublishToken $publishToken -DiscardToken $discardToken
+    $notice = Send-GitHubResidentDispatchLifecycleNotice -RepoRoot $root -Kind 'RELEASE_DECISION' -JobId $JobId `
+        -Detail 'Publish or discard this parked job from here.' `
+        -CaptureName ('publication-release-{0}.capture.json' -f $JobId) `
+        -LogTag 'PUBLICATION_RELEASE_OFFER' -ReplyMarkupJson $markup -RecordSentCoordinates
+    Write-GitHubResidentDispatchLog -RepoRoot $root -Message (
+        'PUBLICATION_RELEASE_OFFER job={0} ready_fp={1} send={2}' -f $JobId, [string]$rec.ready_fingerprint, [string]$notice.Reason)
+    return [pscustomobject]@{
+        Ok = $true; Reason = 'OFFERED'; JobId = $JobId; Path = $path
+        PublishToken = $publishToken; DiscardToken = $discardToken
+    }
+}
+
+function Write-PublicationReleaseRefusal {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [string]$JobId = '',
+        [string]$Action = '',
+        [Parameter(Mandatory = $true)][string]$Reason
+    )
+    if ([string]::IsNullOrWhiteSpace($RepoRoot)) { return }
+    Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+        'PUBLICATION_RELEASE_NOT_HONORED job={0} action={1} reason={2}' -f $JobId, $Action, $Reason)
+}
+
+function Invoke-PublicationReleaseFromTelegram {
+    <#
+      DISPATCH-084: remote Publish/Discard. Fingerprint check and decision writing stay in
+      Publish-GitHubResidentReadyJobDecision / Discard-GitHubResidentReadyJob.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$Action,
+        [Parameter(Mandatory = $true)][string]$Token,
+        [string]$SelectedJobId = ''
+    )
+    $root = (Resolve-Path -LiteralPath $RepoRoot).Path
+    $refuse = {
+        param([string]$Reason, [string]$Job)
+        return [pscustomobject]@{ Ok = $false; Honored = $false; Reason = $Reason; JobId = $Job; Acted = $false }
+    }
+    if ($Action -ne 'publish' -and $Action -ne 'discard') {
+        Write-PublicationReleaseRefusal -RepoRoot $root -JobId '' -Action $Action -Reason 'RELEASE_ACTION_INVALID'
+        return (& $refuse 'RELEASE_ACTION_INVALID' '')
+    }
+    $offer = Find-PublicationReleaseOfferByToken -RepoRoot $root -Action $Action -Token $Token
+    if ($null -eq $offer) {
+        Write-PublicationReleaseRefusal -RepoRoot $root -JobId '' -Action $Action -Reason 'RELEASE_NOT_OFFERED'
+        return (& $refuse 'RELEASE_NOT_OFFERED' '')
+    }
+    $jobId = [string]$offer.job_id
+    if (-not [string]::IsNullOrWhiteSpace($SelectedJobId) -and $SelectedJobId -ne $jobId) {
+        Write-PublicationReleaseRefusal -RepoRoot $root -JobId $jobId -Action $Action -Reason 'OTHER_JOB'
+        return (& $refuse 'OTHER_JOB' $jobId)
+    }
+    $live = Read-PublicationReleaseOffer -RepoRoot $root -JobId $jobId
+    $liveToken = ''
+    if ($null -ne $live) {
+        $field = if ($Action -eq 'publish') { 'publish_token' } else { 'discard_token' }
+        if ($null -ne $live.PSObject.Properties[$field]) { $liveToken = [string]$live.$field }
+    }
+    if ($liveToken -ne $Token) {
+        Write-PublicationReleaseRefusal -RepoRoot $root -JobId $jobId -Action $Action -Reason 'STALE_OFFER'
+        return (& $refuse 'STALE_OFFER' $jobId)
+    }
+    $decided = $false
+    if (Get-Command Test-PublicationDecisionDiscarded -ErrorAction SilentlyContinue) {
+        if (Test-PublicationDecisionDiscarded -RepoRoot $root -JobId $jobId) { $decided = $true }
+    }
+    if (-not $decided -and (Get-Command Get-PublicationDecisionPath -ErrorAction SilentlyContinue)) {
+        if (Test-Path -LiteralPath (Get-PublicationDecisionPath $root $jobId)) { $decided = $true }
+    }
+    if ($decided) {
+        Write-GitHubResidentDispatchLog -RepoRoot $root -Message (
+            'PUBLICATION_RELEASE_ALREADY_DECIDED job={0} action={1}' -f $jobId, $Action)
+        Write-PublicationReleaseRefusal -RepoRoot $root -JobId $jobId -Action $Action -Reason 'ALREADY_DECIDED'
+        return [pscustomobject]@{ Ok = $true; Honored = $false; Reason = 'ALREADY_DECIDED'; JobId = $jobId; Acted = $false }
+    }
+    $ctx = Get-GitHubResidentDispatchParkedJobContext -RepoRoot $root -JobId $jobId
+    if (-not [bool]$ctx.Ok) {
+        Write-PublicationReleaseRefusal -RepoRoot $root -JobId $jobId -Action $Action -Reason ([string]$ctx.Reason)
+        return (& $refuse ([string]$ctx.Reason) $jobId)
+    }
+    $offeredFp = ''
+    if ($null -ne $offer.PSObject.Properties['ready_fingerprint']) { $offeredFp = [string]$offer.ready_fingerprint }
+    if ([string]::IsNullOrWhiteSpace($offeredFp) -or $offeredFp.ToLowerInvariant() -ne ([string]$ctx.RecordedFingerprint).ToLowerInvariant()) {
+        Write-PublicationReleaseRefusal -RepoRoot $root -JobId $jobId -Action $Action -Reason 'OFFER_FINGERPRINT'
+        return (& $refuse 'OFFER_FINGERPRINT' $jobId)
+    }
+    if ($Action -eq 'publish') {
+        $published = Publish-GitHubResidentReadyJobDecision -RepoRoot $root -JobId $jobId -DecisionSource 'telegram'
+        if (-not [bool]$published.Ok) {
+            $why = [string]$published.Reason
+            Write-PublicationReleaseRefusal -RepoRoot $root -JobId $jobId -Action $Action -Reason $why
+            if ($why -match 'FINGERPRINT_MISMATCH') {
+                [void](Send-GitHubResidentDispatchLifecycleNotice -RepoRoot $root -Kind 'BLOCKED' -JobId $jobId `
+                        -Detail ('Publication refused: {0}' -f $why) `
+                        -CaptureName ('publication-release-blocked-{0}.capture.json' -f $jobId) `
+                        -LogTag 'PUBLICATION_RELEASE_BLOCKED')
+            }
+            return [pscustomobject]@{ Ok = $false; Honored = $true; Reason = $why; JobId = $jobId; Acted = $false }
+        }
+        return [pscustomobject]@{ Ok = $true; Honored = $true; Reason = [string]$published.Reason; JobId = $jobId; Acted = $true }
+    }
+    $discarded = Discard-GitHubResidentReadyJob -RepoRoot $root -JobId $jobId
+    if (-not [bool]$discarded.Ok) {
+        Write-PublicationReleaseRefusal -RepoRoot $root -JobId $jobId -Action $Action -Reason ([string]$discarded.Reason)
+        return [pscustomobject]@{ Ok = $false; Honored = $true; Reason = [string]$discarded.Reason; JobId = $jobId; Acted = $false }
+    }
+    return [pscustomobject]@{ Ok = $true; Honored = $true; Reason = 'DISCARDED'; JobId = $jobId; Acted = $true }
 }
 
 function Test-GitHubResidentDispatchDiscardPathSafe {
@@ -6798,4 +7668,211 @@ function Discard-GitHubResidentReadyJob {
         Ok = $true; Stop = $false; Reason = 'DISCARDED'; Detail = ''
         JobId = $JobId; RestoredPaths = $restored; RemovedPaths = $removed; DiscardRecord = $recPath
     }
+}
+
+function Clear-PublicationReleaseNoticeKeyboard {
+    <#
+      DISPATCH-088: best-effort editMessageReplyMarkup with an empty keyboard.
+      Never throws. Missing coordinates and API errors are logged and ignored.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$JobId
+    )
+    $token = $null
+    try {
+        $capPath = Join-Path (Get-GitHubResidentDispatchDir -RepoRoot $RepoRoot) ('publication-release-' + $JobId + '.capture.json')
+        if (-not (Test-Path -LiteralPath $capPath -PathType Leaf)) {
+            Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                'PUBLICATION_RELEASE_KEYBOARD job={0} result=SKIPPED reason=CAPTURE_MISSING' -f $JobId)
+            return
+        }
+        $cap = Get-Content -LiteralPath $capPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $chat = $null
+        $mid = $null
+        try {
+            if ($null -ne $cap.PSObject.Properties['chat_id']) { $chat = $cap.chat_id }
+            if ($null -ne $cap.PSObject.Properties['message_id']) { $mid = $cap.message_id }
+        }
+        catch { $chat = $null; $mid = $null }
+        $chatText = ''
+        $midText = ''
+        if ($null -ne $chat) { $chatText = ([string]$chat).Trim() }
+        if ($null -ne $mid) { $midText = ([string]$mid).Trim() }
+        if ([string]::IsNullOrWhiteSpace($chatText) -or [string]::IsNullOrWhiteSpace($midText)) {
+            Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                'PUBLICATION_RELEASE_KEYBOARD job={0} result=SKIPPED reason=COORDINATES_MISSING' -f $JobId)
+            return
+        }
+        $markup = '{"inline_keyboard":[]}'
+        if ($null -ne $script:GitHubResidentDispatchReleaseKeyboardInvoker) {
+            $inv = & $script:GitHubResidentDispatchReleaseKeyboardInvoker $RepoRoot $JobId $chatText $midText $markup
+            $invOk = $false
+            $invReason = ''
+            if ($null -ne $inv) {
+                try { $invOk = [bool]$inv.Ok } catch { $invOk = $false }
+                try { $invReason = [string]$inv.Reason } catch { $invReason = '' }
+            }
+            if (-not $invOk) {
+                if ([string]::IsNullOrWhiteSpace($invReason)) { $invReason = 'EDIT_FAILED' }
+                Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                    'PUBLICATION_RELEASE_KEYBOARD job={0} result=FAILED reason={1}' -f $JobId, $invReason)
+                return
+            }
+            Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                'PUBLICATION_RELEASE_KEYBOARD job={0} result=EDITED reason=' -f $JobId)
+            return
+        }
+        $sink = [Environment]::GetEnvironmentVariable('RELEASE_KEYBOARD_EDIT_SINK')
+        if (-not [string]::IsNullOrWhiteSpace($sink)) {
+            $utf8Sink = New-Object System.Text.UTF8Encoding $false
+            [System.IO.File]::AppendAllText($sink, ($JobId + "`t" + $chatText + "`t" + $midText + "`t" + $markup + "`n"), $utf8Sink)
+            if ([Environment]::GetEnvironmentVariable('RELEASE_KEYBOARD_EDIT_FAIL') -eq '1') {
+                Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                    'PUBLICATION_RELEASE_KEYBOARD job={0} result=FAILED reason=API_ERROR' -f $JobId)
+                return
+            }
+            Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                'PUBLICATION_RELEASE_KEYBOARD job={0} result=EDITED reason=' -f $JobId)
+            return
+        }
+        if ($chatText -notmatch '^-?\d+$' -or $midText -notmatch '^\d+$') {
+            Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                'PUBLICATION_RELEASE_KEYBOARD job={0} result=FAILED reason=COORDINATES_INVALID' -f $JobId)
+            return
+        }
+        if (Get-Command Get-PipelineEnvValue -ErrorAction SilentlyContinue) {
+            $token = [string](Get-PipelineEnvValue 'TELEGRAM_BOT_TOKEN')
+        }
+        if ([string]::IsNullOrWhiteSpace($token)) {
+            Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                'PUBLICATION_RELEASE_KEYBOARD job={0} result=FAILED reason=TELEGRAM_ENV_MISSING' -f $JobId)
+            return
+        }
+        $body = '{"chat_id":' + $chatText + ',"message_id":' + $midText + ',"reply_markup":{"inline_keyboard":[]}}'
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        $bytes = $utf8.GetBytes($body)
+        $uri = 'https://api.telegram.org/bot' + $token + '/editMessageReplyMarkup'
+        $req = [System.Net.HttpWebRequest]::Create($uri)
+        $req.Method = 'POST'
+        $req.ContentType = 'application/json; charset=utf-8'
+        $req.Timeout = 8000
+        $req.ReadWriteTimeout = 8000
+        $stream = $req.GetRequestStream()
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Close()
+        $resp = $req.GetResponse()
+        $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $respText = $reader.ReadToEnd()
+        $reader.Close()
+        $resp.Close()
+        $parsed = $respText | ConvertFrom-Json
+        $apiOk = $false
+        try { $apiOk = ($parsed.ok -eq $true) } catch { $apiOk = $false }
+        if ($apiOk) {
+            Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                'PUBLICATION_RELEASE_KEYBOARD job={0} result=EDITED reason=' -f $JobId)
+            return
+        }
+        $why = 'TELEGRAM_API_NOT_OK'
+        try {
+            if (-not [string]::IsNullOrWhiteSpace([string]$parsed.description)) {
+                $why = ([string]$parsed.description) -replace '[^A-Za-z0-9:_ .-]', ''
+                $why = ($why -replace '\s+', '_')
+            }
+        }
+        catch { $why = 'TELEGRAM_API_NOT_OK' }
+        if ([string]::IsNullOrWhiteSpace($why)) { $why = 'TELEGRAM_API_NOT_OK' }
+        if ($why.Length -gt 80) { $why = $why.Substring(0, 80) }
+        Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+            'PUBLICATION_RELEASE_KEYBOARD job={0} result=FAILED reason={1}' -f $JobId, $why)
+    }
+    catch {
+        $why = 'EDIT_REQUEST_FAILED'
+        try {
+            $web = $_.Exception
+            if ($web -is [System.Net.WebException] -and $null -ne $web.Response) {
+                $errReader = New-Object System.IO.StreamReader($web.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                $errText = $errReader.ReadToEnd()
+                $errReader.Close()
+                $errObj = $errText | ConvertFrom-Json
+                if (-not [string]::IsNullOrWhiteSpace([string]$errObj.description)) {
+                    $why = ([string]$errObj.description) -replace '[^A-Za-z0-9:_ .-]', ''
+                    $why = ($why -replace '\s+', '_')
+                }
+            }
+        }
+        catch { $why = 'EDIT_REQUEST_FAILED' }
+        if ([string]::IsNullOrWhiteSpace($why)) { $why = 'EDIT_REQUEST_FAILED' }
+        if ($why.Length -gt 80) { $why = $why.Substring(0, 80) }
+        try {
+            Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message (
+                'PUBLICATION_RELEASE_KEYBOARD job={0} result=FAILED reason={1}' -f $JobId, $why)
+        }
+        catch { }
+    }
+    finally {
+        $token = $null
+    }
+}
+
+# DISPATCH-088: the decision bodies above are unchanged. These wrappers run only after
+# this call creates the decision record, then ask for the keyboard to be removed.
+# The original result is returned as-is. A refused call does not create a record, so it does not edit.
+$script:Dispatch088PublishCore = ${function:Publish-GitHubResidentReadyJobDecision}
+function Publish-GitHubResidentReadyJobDecision {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$JobId,
+        [string]$ReadyFingerprint = '',
+        [string]$DecisionSource = ''
+    )
+    $had = $false
+    try {
+        if (Get-Command Get-PublicationDecisionPath -ErrorAction SilentlyContinue) {
+            $had = Test-Path -LiteralPath (Get-PublicationDecisionPath $RepoRoot $JobId)
+        }
+    }
+    catch { $had = $false }
+    $result = & $script:Dispatch088PublishCore -RepoRoot $RepoRoot -JobId $JobId -ReadyFingerprint $ReadyFingerprint -DecisionSource $DecisionSource
+    $now = $false
+    try {
+        if (Get-Command Get-PublicationDecisionPath -ErrorAction SilentlyContinue) {
+            $now = Test-Path -LiteralPath (Get-PublicationDecisionPath $RepoRoot $JobId)
+        }
+    }
+    catch { $now = $false }
+    if (-not $had -and $now) {
+        try { Clear-PublicationReleaseNoticeKeyboard -RepoRoot $RepoRoot -JobId $JobId } catch { }
+    }
+    return $result
+}
+
+$script:Dispatch088DiscardCore = ${function:Discard-GitHubResidentReadyJob}
+function Discard-GitHubResidentReadyJob {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$JobId
+    )
+    $had = $false
+    try {
+        if (Get-Command Test-PublicationDecisionDiscarded -ErrorAction SilentlyContinue) {
+            $had = [bool](Test-PublicationDecisionDiscarded -RepoRoot $RepoRoot -JobId $JobId)
+        }
+    }
+    catch { $had = $false }
+    $result = & $script:Dispatch088DiscardCore -RepoRoot $RepoRoot -JobId $JobId
+    $now = $false
+    try {
+        if (Get-Command Test-PublicationDecisionDiscarded -ErrorAction SilentlyContinue) {
+            $now = [bool](Test-PublicationDecisionDiscarded -RepoRoot $RepoRoot -JobId $JobId)
+        }
+    }
+    catch { $now = $false }
+    if (-not $had -and $now) {
+        try { Clear-PublicationReleaseNoticeKeyboard -RepoRoot $RepoRoot -JobId $JobId } catch { }
+    }
+    return $result
 }

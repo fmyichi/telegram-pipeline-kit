@@ -155,7 +155,7 @@ function New-XsGit([string]$Name, [string]$JobId, [string]$Paper) {
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'work init failed' }
     & git -C $work checkout -B main 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'branch failed' }
-    $githubUrl = 'https://github.com/fmyichi/houdini-ue-vr-pipeline.git'
+    $githubUrl = 'https://github.com/example/kit-repo.git'
     & git -C $work remote add origin $githubUrl 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prev; throw 'remote failed' }
     $bareUrl = 'file:///' + (($bare -replace '\\', '/').TrimStart('/'))
@@ -191,6 +191,28 @@ function Invoke-XsJob {
     Write-XsCatalog $git.Work @((New-XsFixedEntry), (New-XsRunnerEntry $script:XsRunner))
     $copy = Start-Process -FilePath robocopy.exe -ArgumentList @($here, (Join-Path $git.Work 'scripts'), '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NC', '/NS') -Wait -PassThru -NoNewWindow
     if ($copy.ExitCode -ge 8) { throw ('robocopy ' + $copy.ExitCode) }
+    # The typed-executor child loads the copied scripts in a new process. Give that
+    # copy the same empty fixture home the in-process cases pass as -SwitchHome.
+    $copiedCommon = Join-Path $git.Work 'scripts\ExternalWorkspaceCommon.ps1'
+    $homeLiteral = ([string]$script:XsLegacySwitchHome).Replace("'", "''")
+    $childHome = @(
+        '',
+        '$script:XsCopiedReadRegistration = ${function:Read-ExternalWorkspaceRegistration}',
+        'function Read-ExternalWorkspaceRegistration {',
+        '    param(',
+        '        [Parameter(Mandatory = $true)][string]$RepoRoot,',
+        '        [switch]$AllowMissingProtected,',
+        '        [hashtable]$Map = $null,',
+        '        [string]$PaperText = '''',',
+        '        [string]$SwitchHome = ''''',
+        '    )',
+        ('    if ([string]::IsNullOrWhiteSpace($SwitchHome)) { $SwitchHome = ''' + $homeLiteral + ''' }'),
+        '    return (& $script:XsCopiedReadRegistration -RepoRoot $RepoRoot -AllowMissingProtected:$AllowMissingProtected -Map $Map -PaperText $PaperText -SwitchHome $SwitchHome)',
+        '}',
+        ''
+    ) -join "`r`n"
+    $utf8Copy = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::AppendAllText($copiedCommon, $childHome, $utf8Copy)
     $script:JobIntakeFixtureInbox = Join-Path $git.Work 'jobs\inbox'
     $script:JobIntakeMaxJobsPerCycle = 5
     $script:JobIntakeNotifyDryRun = $true
@@ -289,6 +311,24 @@ $catPass = ([bool]$catBoth.Ok -and @($catBoth.Entries.Keys).Count -eq 1 -and $ca
         -and -not [bool]$runnerAbsent.Ok -and [string]$runnerAbsent.Reason -eq 'SCRIPT_RUNNER_NOT_REGISTERED')
 Write-XsResult 'VAL_SCRIPT_CATALOG_RESERVED' $catPass ('entries=' + (@($catBoth.Entries.Keys) -join ',') + ' fixed_as_runner=' + [string]$fixedAsRunner.Reason + ' bad=' + ($badReasons -join ',') + ' absent=' + [string]$runnerAbsent.Reason)
 
+# Pre-077 cases keep the expectations they had when the Switch home had no
+# workspaces.json: an absent file selects the legacy registration. This empty
+# fixture is that home. Intake, notify, and publication call registration
+# without a home, so an empty argument resolves to the same fixture.
+$script:XsLegacySwitchHome = New-XsTemp 'legacy-switch'
+$script:XsReadRegistrationOriginal = ${function:Read-ExternalWorkspaceRegistration}
+function Read-ExternalWorkspaceRegistration {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [switch]$AllowMissingProtected,
+        [hashtable]$Map = $null,
+        [string]$PaperText = '',
+        [string]$SwitchHome = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($SwitchHome)) { $SwitchHome = $script:XsLegacySwitchHome }
+    return (& $script:XsReadRegistrationOriginal -RepoRoot $RepoRoot -AllowMissingProtected:$AllowMissingProtected -Map $Map -PaperText $PaperText -SwitchHome $SwitchHome)
+}
+
 # Intake refusals that do not need a run.
 $inRepo = New-XsTemp 'intake'
 $inRoot = New-XsRoot -ScriptName 'in.py' -ScriptText "say in`r`n"
@@ -343,13 +383,13 @@ Write-XsResult 'VAL_SCRIPT_INTAKE_FIELDS' ($fieldMiss.Count -eq 0) (($fieldGot -
 $sumPaper = New-XsPaper -JobId 'JOB-XS-SUM-001' -Allow 'docs/dispatch-060/sum.md' -ScriptRel 'tools/in.py' -Sha $inSha -Timeout '45'
 Write-XsUtf8 (Join-Path $inRepo 'jobs\inbox\JOB-XS-SUM-001.md') $sumPaper
 $sumHash = Get-LiveJobInboxSha256 -RepoRoot $inRepo -JobId 'JOB-XS-SUM-001'
-$sumBuilt = Build-ExternalScriptApprovalSummary -RepoRoot $inRepo -PaperText $sumPaper -JobId 'JOB-XS-SUM-001'
+$sumBuilt = Build-ExternalScriptApprovalSummary -RepoRoot $inRepo -PaperText $sumPaper -JobId 'JOB-XS-SUM-001' -SwitchHome $script:XsLegacySwitchHome
 $sumNotify = Invoke-GitHubResidentDispatchExecutionGateNotify -RepoRoot $inRepo -JobId 'JOB-XS-SUM-001' -ContentSha256 $sumHash.Sha256 -PaperText $sumPaper
 $sumFull = [string]$sumBuilt.Summary
 $sumText = [string]$sumNotify.Output
-$sumPass = ([bool]$sumBuilt.Ok -and $sumFull.Contains('script: tools/in.py') -and $sumFull.Contains('sha256: ' + $inSha.Substring(0, 8)) `
-        -and -not $sumFull.Contains($inSha) -and $sumFull.Contains('timeout: 45s') -and $sumFull.Contains('writes: output/reports/SHIP.md, output/diagnostics') `
-        -and $sumText -match 'APPROVAL_NOTIFY=DRY_RUN' -and $sumText.Contains('tools/in.py'))
+$sumPass = ([bool]$sumBuilt.Ok -and $sumFull.Contains('Workspace: ') -and $sumFull.Contains('Key: ') `
+        -and -not $sumFull.Contains('script: tools/in.py') -and -not $sumFull.Contains('timeout: 45s') `
+        -and $sumText -match 'APPROVAL_NOTIFY=DRY_RUN' -and $sumText.Contains('Key: '))
 Write-XsResult 'VAL_SCRIPT_GATE_SUMMARY' $sumPass ('built=' + [bool]$sumBuilt.Ok + ' reason=' + [string]$sumNotify.Reason)
 
 $okScript = @(
@@ -440,7 +480,7 @@ $xsAutoOutObj = $null
 try { $xsAutoOutObj = Get-Content -LiteralPath $xsAutoOut -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $xsAutoOutObj = $null }
 $xsAutoOutSource = ''
 if ($null -ne $xsAutoOutObj -and $null -ne $xsAutoOutObj.PSObject.Properties['decision_source']) { $xsAutoOutSource = [string]$xsAutoOutObj.decision_source }
-$xsAutoSum = Build-ExternalScriptApprovalSummary -RepoRoot $xsAuto.Work -PaperText (New-XsPaper -JobId 'JOB-XS-AUTO-001' -Allow $xsAuto.Allow -ScriptRel $xsAuto.ScriptRel -Sha $xsAuto.Sha -Extra @('publication: auto')) -JobId 'JOB-XS-AUTO-001'
+$xsAutoSum = Build-ExternalScriptApprovalSummary -RepoRoot $xsAuto.Work -PaperText (New-XsPaper -JobId 'JOB-XS-AUTO-001' -Allow $xsAuto.Allow -ScriptRel $xsAuto.ScriptRel -Sha $xsAuto.Sha -Extra @('publication: auto')) -JobId 'JOB-XS-AUTO-001' -SwitchHome $script:XsLegacySwitchHome
 $xsAutoPass = ($xsAutoLife -eq 'AWAITING_PUBLICATION_DECISION' -and $xsAutoSource -eq 'auto' -and [bool]$xsAutoAuth.Ok `
         -and [string]$xsAutoRun.Status -eq 'VERIFIED' -and $xsAutoLife2 -eq 'VERIFIED' -and $xsAutoOutSource -eq 'auto' `
         -and [string]$xsAutoSum.Summary.Contains('Publication is automatic; this approval covers it.'))
@@ -761,6 +801,95 @@ if ($treeGraceChild -gt 0) {
     $treeGraceLeft = Get-Process -Id $treeGraceChild -ErrorAction SilentlyContinue
     if ($null -ne $treeGraceLeft -and -not $treeGraceLeft.HasExited) { Stop-Process -Id $treeGraceChild -Force -ErrorAction SilentlyContinue }
 }
+
+$xs077 = New-XsTemp 'd077'
+$xs077Home = Join-Path $xs077 'switch'
+$xs077Root = Join-Path $xs077 'beta'
+New-Item -ItemType Directory -Force -Path $xs077Home, (Join-Path $xs077Root 'tools'), (Join-Path $xs077Root 'output\reports'), (Join-Path $xs077Root 'output\diagnostics') | Out-Null
+$xs077Script = Join-Path $xs077Root 'tools\in.py'
+$xs077Keep = Join-Path $xs077Root 'keep.txt'
+Write-XsUtf8 $xs077Script "print('beta')`r`n"
+Write-XsUtf8 $xs077Keep "keep`r`n"
+Write-XsUtf8 (Join-Path $xs077Root 'output\reports\SHIP.md') "before`r`n"
+Write-XsUtf8 (Join-Path $xs077Root 'output\diagnostics\note.txt') "old`r`n"
+$xs077Sha = Get-ExternalWorkspaceFileSha256 $xs077Script
+$xs077Json = (@([ordered]@{ name = 'beta'; root = $xs077Root; protected_files = @($xs077Keep) }) | ConvertTo-Json -Depth 4)
+if (-not $xs077Json.Trim().StartsWith('[')) { $xs077Json = '[' + $xs077Json.Trim() + ']' }
+Write-XsUtf8 (Join-Path $xs077Home 'workspaces.json') ($xs077Json + "`r`n")
+$xs077Bad = (New-XsPaper -JobId 'JOB-XS-077H' -Allow 'docs/dispatch-060/off.md' -ScriptRel 'tools/in.py' -Sha $xs077Sha -Extra @('external_workspace: beta'))
+$xs077H = Test-ExternalScriptPaper -RepoRoot $inRepo -PaperText $xs077Bad -SwitchHome $xs077Home
+$xs077OkPaper = New-XsPaper -JobId 'JOB-XS-077J' -Allow 'docs/reports/beta/note.md' -ScriptRel 'tools/in.py' -Sha $xs077Sha -Extra @('external_workspace: beta')
+$xs077Paper = Test-ExternalScriptPaper -RepoRoot $inRepo -PaperText $xs077OkPaper -SwitchHome $xs077Home
+$xs077Sum = Build-ExternalScriptApprovalSummary -RepoRoot $inRepo -PaperText $xs077OkPaper -JobId 'JOB-XS-077J' -SwitchHome $xs077Home
+$xs077BadFile = Join-Path $xs077 'bad-switch'
+New-Item -ItemType Directory -Force -Path $xs077BadFile | Out-Null
+Write-XsUtf8 (Join-Path $xs077BadFile 'workspaces.json') "[{`"name`":`"bad`",`"root`":`"relative`",`"protected_files`":[]}]`r`n"
+$xs077F = Test-ExternalScriptPaper -RepoRoot $inRepo -PaperText $xs077OkPaper -SwitchHome $xs077BadFile
+Write-XsResult 'VAL_SCRIPT_077_INVALID' ((-not $xs077F.Ok) -and [string]$xs077F.Reason -eq 'EXTERNAL_WORKSPACE_INVALID') ([string]$xs077F.Reason)
+Write-XsResult 'VAL_SCRIPT_077_REPORT_PREFIX' ((-not $xs077H.Ok) -and [string]$xs077H.Reason -eq 'OP_ALLOW_PATH_INVALID' -and $xs077Paper.Ok -and [string]$xs077Paper.ScriptFull.StartsWith([System.IO.Path]::GetFullPath($xs077Root).TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) ([string]$xs077H.Reason + ' paper=' + [string]$xs077Paper.Reason + ' script=' + [string]$xs077Paper.ScriptFull)
+Write-XsResult 'VAL_SCRIPT_077_SUMMARY' ($xs077Sum.Ok -and [string]$xs077Sum.Summary.Contains('Workspace: beta (') -and [string]$xs077Sum.Summary.Contains([System.IO.Path]::GetFullPath($xs077Root).TrimEnd('\')) -and [string]$xs077Sum.Summary.Contains('Key: ')) ([string]$xs077Sum.Reason)
+
+function Get-XsPaperFileKey([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = [System.IO.File]::OpenRead($Path)
+    try {
+        $hex = ([System.BitConverter]::ToString($sha.ComputeHash($fs))).Replace('-', '').ToLowerInvariant()
+        return $hex.Substring(0, 8)
+    }
+    finally { $fs.Dispose(); $sha.Dispose() }
+}
+function Test-XsThreeLineSummary([string]$Summary, [string]$Line1, [string]$Key, [string]$Line3) {
+    $want = $Line1 + "`n" + ('Key: ' + $Key) + "`n" + $Line3
+    return ($Summary -ceq $want)
+}
+
+$xsNamedPath = Join-Path $inRepo 'jobs\inbox\JOB-XS-089A.md'
+Write-XsUtf8 $xsNamedPath $xs077OkPaper
+$xsNamed = Build-ExternalScriptApprovalSummary -RepoRoot $inRepo -PaperText $xs077OkPaper -JobId 'JOB-XS-077J' -SwitchHome $xs077Home
+$xsNamedReg = Read-ExternalWorkspaceRegistration -RepoRoot $inRepo -PaperText $xs077OkPaper -SwitchHome $xs077Home
+$xsNamedKey = Get-XsPaperFileKey $xsNamedPath
+Write-XsResult 'VAL_SCRIPT_089_NAMED' ([bool]$xsNamed.Ok -and (Test-XsThreeLineSummary ([string]$xsNamed.Summary) ('Workspace: beta (' + [string]$xsNamedReg.Root + ')') $xsNamedKey 'Publication is automatic; this approval covers it.')) ([string]$xsNamed.Summary)
+
+$xsUnnamedPaper = New-XsPaper -JobId 'JOB-XS-089B' -Allow 'docs/dispatch-060/sum.md' -ScriptRel 'tools/in.py' -Sha $inSha
+$xsUnnamedPath = Join-Path $inRepo 'jobs\inbox\JOB-XS-089B.md'
+Write-XsUtf8 $xsUnnamedPath $xsUnnamedPaper
+$xsUnnamedReg = Read-ExternalWorkspaceRegistration -RepoRoot $inRepo -PaperText $xsUnnamedPaper -SwitchHome $script:XsLegacySwitchHome
+$xsUnnamed = Build-ExternalScriptApprovalSummary -RepoRoot $inRepo -PaperText $xsUnnamedPaper -JobId 'JOB-XS-089B' -SwitchHome $script:XsLegacySwitchHome
+$xsUnnamedKey = Get-XsPaperFileKey $xsUnnamedPath
+Write-XsResult 'VAL_SCRIPT_089_UNNAMED' ([bool]$xsUnnamed.Ok -and (Test-XsThreeLineSummary ([string]$xsUnnamed.Summary) ('Workspace: ' + [string]$xsUnnamedReg.Root) $xsUnnamedKey 'Publication is automatic; this approval covers it.')) ([string]$xsUnnamed.Summary)
+
+$xsHoldPaper = New-XsPaper -JobId 'JOB-XS-089C' -Allow 'docs/dispatch-060/sum.md' -ScriptRel 'tools/in.py' -Sha $inSha -Extra @('publication: hold')
+$xsHoldPath = Join-Path $inRepo 'jobs\inbox\JOB-XS-089C.md'
+Write-XsUtf8 $xsHoldPath $xsHoldPaper
+$xsHold = Build-ExternalScriptApprovalSummary -RepoRoot $inRepo -PaperText $xsHoldPaper -JobId 'JOB-XS-089C' -SwitchHome $script:XsLegacySwitchHome
+$xsHoldKey = Get-XsPaperFileKey $xsHoldPath
+Write-XsResult 'VAL_SCRIPT_089_HOLD' ([bool]$xsHold.Ok -and (Test-XsThreeLineSummary ([string]$xsHold.Summary) ('Workspace: ' + [string]$xsUnnamedReg.Root) $xsHoldKey 'Results park for a local publish decision.')) ([string]$xsHold.Summary)
+
+$xsKeyPaper = New-XsPaper -JobId 'JOB-XS-089D' -Allow 'docs/dispatch-060/sum.md' -ScriptRel 'tools/in.py' -Sha $inSha
+$xsKeyPath = Join-Path $inRepo 'jobs\inbox\JOB-XS-089D.md'
+Write-XsUtf8 $xsKeyPath $xsKeyPaper
+$xsKeyBuilt = Build-ExternalScriptApprovalSummary -RepoRoot $inRepo -PaperText $xsKeyPaper -JobId 'JOB-XS-089D' -SwitchHome $script:XsLegacySwitchHome
+$xsKeyFile = Get-XsPaperFileKey $xsKeyPath
+Write-XsResult 'VAL_SCRIPT_089_KEY' ([bool]$xsKeyBuilt.Ok -and [string]$xsKeyBuilt.Summary.Contains('Key: ' + $xsKeyFile)) ('file=' + $xsKeyFile)
+
+$xsShapeLines = @(([string]$xsUnnamed.Summary) -split "`n")
+$xsWsPaper = ((@(
+    '---',
+    'job_id: JOB-XS-089E',
+    'created_at: 2026-12-04T00:00:00Z',
+    'created_by: dispatch-060',
+    'target_agent: gamma',
+    'type: external_workspace_poc',
+    'intake_preferred_adapter: fixture_v1',
+    'intake_allow_paths: docs/dispatch-060/sum.md',
+    'external_allow_paths: output/diagnostics',
+    '---',
+    'body'
+) -join "`r`n") + "`r`n")
+$xsWsBuilt = Build-ExternalWorkspaceApprovalSummary -RepoRoot $inRepo -PaperText $xsWsPaper -JobId 'JOB-XS-089E' -SwitchHome $script:XsLegacySwitchHome
+$xsWsLines = @(([string]$xsWsBuilt.Summary) -split "`n")
+$xsShapeOk = ([bool]$xsWsBuilt.Ok -and $xsShapeLines.Count -eq 3 -and $xsWsLines.Count -eq 3 -and $xsShapeLines[0].StartsWith('Workspace: ') -and $xsWsLines[0].StartsWith('Workspace: ') -and $xsShapeLines[1].StartsWith('Key: ') -and $xsWsLines[1].StartsWith('Key: ') -and $xsShapeLines[2] -eq 'Publication is automatic; this approval covers it.' -and $xsWsLines[2] -eq $xsShapeLines[2])
+Write-XsResult 'VAL_SCRIPT_089_SHAPE' $xsShapeOk ('script=' + $xsShapeLines.Count + ' workspace=' + [bool]$xsWsBuilt.Ok + '/' + [string]$xsWsBuilt.Reason)
 
 Write-Host ('EXTERNAL_SCRIPT_VALIDATION passes=' + $script:XsPasses + ' fails=' + $script:XsFails)
 if ($script:XsFails -gt 0) { exit 1 }

@@ -12,7 +12,9 @@
   The resident dispatcher then relaunches the Job and the Ready Finalizer Runner
   publishes it through the unchanged Finalizer. Refuses when the Job is not parked,
   was discarded, the READY changed, or the workspace holds foreign dirt.
-  Never starts processes; never runs the Finalizer. Invoked by a human operator only.
+  DISPATCH-082: a job Blocked on drift is finalized against current main when the
+  recorded deliverable fingerprint still matches the files on disk. A mismatch is refused.
+  Invoked by a human operator only.
 #>
 [CmdletBinding()]
 param(

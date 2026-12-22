@@ -117,7 +117,12 @@ $script:AgentAdapterFixtureLocalValidation = @{
         $script:ExtWsCalled = $true
         $case = [string]$script:ExtWsCase
         $repo = [string]$Task['workspace_ref']
-        $reg = Read-ExternalWorkspaceRegistration -RepoRoot $repo
+        $paperText = ''
+        $jobFile = Join-Path $repo ('jobs\inbox\' + [string]$Task['job_id'] + '.md')
+        if (Test-Path -LiteralPath $jobFile) { $paperText = [System.IO.File]::ReadAllText($jobFile) }
+        $switchHome = ''
+        if (Get-Variable -Name ExtWsSwitchHome -Scope Script -ErrorAction SilentlyContinue) { $switchHome = [string]$script:ExtWsSwitchHome }
+        $reg = Read-ExternalWorkspaceRegistration -RepoRoot $repo -PaperText $paperText -SwitchHome $switchHome
         $report = [string]$Task['external_report_abs']
         $ship = Join-Path ([string]$reg.Root) 'output\reports\SHIP.md'
         $note = Join-Path ([string]$reg.Root) 'output\diagnostics\note.txt'
@@ -160,10 +165,28 @@ $script:AgentAdapterFixtureLocalValidation = @{
     }
 }
 
+# Pre-077 cases keep the expectations they had when the Switch home had no
+# workspaces.json: an absent file selects the legacy registration. This empty
+# fixture is that home. Intake, notify, and publication call registration
+# without a home, so an empty argument resolves to the same fixture.
+$script:ExtLegacySwitchHome = New-ExtTemp 'legacy-switch'
+$script:ExtReadRegistrationOriginal = ${function:Read-ExternalWorkspaceRegistration}
+function Read-ExternalWorkspaceRegistration {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [switch]$AllowMissingProtected,
+        [hashtable]$Map = $null,
+        [string]$PaperText = '',
+        [string]$SwitchHome = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($SwitchHome)) { $SwitchHome = $script:ExtLegacySwitchHome }
+    return (& $script:ExtReadRegistrationOriginal -RepoRoot $RepoRoot -AllowMissingProtected:$AllowMissingProtected -Map $Map -PaperText $PaperText -SwitchHome $SwitchHome)
+}
+
 $regRepo = New-ExtTemp 'reg'
 $regRoot = New-ExtRoot
 Write-ExtRegistration $regRepo $regRoot.Root @($regRoot.Keep)
-$regOk = Read-ExternalWorkspaceRegistration -RepoRoot $regRepo
+$regOk = Read-ExternalWorkspaceRegistration -RepoRoot $regRepo -SwitchHome $script:ExtLegacySwitchHome
 $validPaper = New-ExtPaper -JobId 'JOB-EXT-REG-001' -Allow 'docs/dispatch-050/reg.md' -External 'output/reports/SHIP.md, output/diagnostics'
 Write-ExtUtf8 (Join-Path $regRepo 'jobs\inbox\JOB-EXT-REG-001.md') $validPaper
 $validMap = (Get-JobIntakeFrontMatterMap $validPaper).Map
@@ -178,7 +201,7 @@ $multiC = Join-Path $multiRoot.Root 'protected\keep-c.txt'
 Write-ExtUtf8 $multiB "b`r`n"
 Write-ExtUtf8 $multiC "c`r`n"
 Write-ExtRegistration $multiRepo $multiRoot.Root @($multiRoot.Keep, $multiB, $multiC)
-$multiReg = Read-ExternalWorkspaceRegistration -RepoRoot $multiRepo
+$multiReg = Read-ExternalWorkspaceRegistration -RepoRoot $multiRepo -SwitchHome $script:ExtLegacySwitchHome
 $multiWant = @(
     (Get-ExternalWorkspaceFullPath $multiRoot.Keep),
     (Get-ExternalWorkspaceFullPath $multiB),
@@ -195,13 +218,13 @@ $multiBadB = Join-Path $multiBadRoot.Root 'protected\keep-b.txt'
 Write-ExtUtf8 $multiBadB "b`r`n"
 $multiMissing = Join-Path $multiBadRoot.Root 'protected\missing.txt'
 Write-ExtRegistration $multiBadRepo $multiBadRoot.Root @($multiBadRoot.Keep, $multiBadB, $multiMissing)
-$multiMissReg = Read-ExternalWorkspaceRegistration -RepoRoot $multiBadRepo
+$multiMissReg = Read-ExternalWorkspaceRegistration -RepoRoot $multiBadRepo -SwitchHome $script:ExtLegacySwitchHome
 $multiOutRepo = New-ExtTemp 'multiout'
 $multiOutDir = New-ExtTemp 'multioutfile'
 $multiOutFile = Join-Path $multiOutDir 'outside.txt'
 Write-ExtUtf8 $multiOutFile "out`r`n"
 Write-ExtRegistration $multiOutRepo $multiBadRoot.Root @($multiBadRoot.Keep, $multiBadB, $multiOutFile)
-$multiOutReg = Read-ExternalWorkspaceRegistration -RepoRoot $multiOutRepo
+$multiOutReg = Read-ExternalWorkspaceRegistration -RepoRoot $multiOutRepo -SwitchHome $script:ExtLegacySwitchHome
 $multiBadPass = (-not [bool]$multiMissReg.Ok -and [string]$multiMissReg.Reason -eq 'EXTERNAL_WORKSPACE_INVALID' -and [string]$multiMissReg.Root -eq '' -and -not [bool]$multiOutReg.Ok -and [string]$multiOutReg.Reason -eq 'EXTERNAL_WORKSPACE_INVALID' -and [string]$multiOutReg.Root -eq '')
 Write-ExtResult 'VAL_EXT_WORKSPACE_REG_MULTI_INVALID' $multiBadPass ('miss=' + [string]$multiMissReg.Reason + ' out=' + [string]$multiOutReg.Reason)
 
@@ -249,7 +272,7 @@ $pubBadMap['publication'] = 'manual'
 $pubBadEl = Test-JobIntakeEligibility -JobId 'JOB-EXT-PUB-002' -RelPath 'jobs/inbox/JOB-EXT-PUB-002.md' -Map $pubBadMap -RawContent 'x' -RepoRoot $paperRepo
 $pubPaper = New-ExtPaper -JobId 'JOB-EXT-PUB-001' -Allow 'docs/dispatch-050/pub.md' -External 'output/diagnostics'
 $pubPaper = $pubPaper.Replace("external_allow_paths: output/diagnostics`r`n", "external_allow_paths: output/diagnostics`r`npublication: auto`r`n")
-$pubSum = Build-ExternalWorkspaceApprovalSummary -RepoRoot $paperRepo -PaperText $pubPaper -JobId 'JOB-EXT-PUB-001'
+$pubSum = Build-ExternalWorkspaceApprovalSummary -RepoRoot $paperRepo -PaperText $pubPaper -JobId 'JOB-EXT-PUB-001' -SwitchHome $script:ExtLegacySwitchHome
 $pubPass = ([string]$pubAutoEl.Reason -eq '' -and [bool]$pubAutoEl.Eligible -and [string]$pubBadEl.Reason -eq 'PUBLICATION_VALUE_INVALID' -and -not [bool]$pubBadEl.Eligible -and [string]$pubSum.Summary.Contains('Publication is automatic; this approval covers it.'))
 Write-ExtResult 'VAL_EXT_PUBLICATION_FIELD' $pubPass ('auto=' + [string]$pubAutoEl.Reason + ' bad=' + [string]$pubBadEl.Reason + ' sum=' + [bool]$pubSum.Ok)
 
@@ -265,18 +288,18 @@ $modelFxMap = (Get-JobIntakeFrontMatterMap (New-ExtPaper -JobId 'JOB-EXT-MODEL-0
 $modelFxMap['intake_model'] = 'gpt-5'
 $modelFxEl = Test-JobIntakeEligibility -JobId 'JOB-EXT-MODEL-003' -RelPath 'jobs/inbox/JOB-EXT-MODEL-003.md' -Map $modelFxMap -RawContent 'x' -RepoRoot $paperRepo
 $modelPaper = (New-ExtPaper -JobId 'JOB-EXT-MODEL-001' -Allow 'docs/dispatch-050/model.md' -External 'output/diagnostics').Replace("intake_preferred_adapter: fixture_v1`r`n", "intake_preferred_adapter: cursor_cli_v1`r`nintake_model: claude-opus-5-5-medium`r`n")
-$modelSum = Build-ExternalWorkspaceApprovalSummary -RepoRoot $paperRepo -PaperText $modelPaper -JobId 'JOB-EXT-MODEL-001'
-$modelPass = ([bool]$modelOkEl.Eligible -and [string]$modelOkEl.Reason -eq '' -and -not [bool]$modelBadEl.Eligible -and [string]$modelBadEl.Reason -eq 'MODEL_NOT_ALLOWED' -and -not [bool]$modelFxEl.Eligible -and [string]$modelFxEl.Reason -eq 'MODEL_NOT_ALLOWED' -and [string]$modelSum.Summary.Contains('Model: claude-opus-5-5-medium.'))
+$modelSum = Build-ExternalWorkspaceApprovalSummary -RepoRoot $paperRepo -PaperText $modelPaper -JobId 'JOB-EXT-MODEL-001' -SwitchHome $script:ExtLegacySwitchHome
+$modelPass = ([bool]$modelOkEl.Eligible -and [string]$modelOkEl.Reason -eq '' -and -not [bool]$modelBadEl.Eligible -and [string]$modelBadEl.Reason -eq 'MODEL_NOT_ALLOWED' -and -not [bool]$modelFxEl.Eligible -and [string]$modelFxEl.Reason -eq 'MODEL_NOT_ALLOWED' -and -not ([string]$modelSum.Summary).Contains('Model:') -and -not ([string]$modelSum.Summary).Contains('claude-opus-5-5-medium'))
 Write-ExtResult 'VAL_EXT_INTAKE_MODEL' $modelPass ('ok=' + [string]$modelOkEl.Reason + ' bad=' + [string]$modelBadEl.Reason + ' fx=' + [string]$modelFxEl.Reason + ' sum=' + [bool]$modelSum.Ok)
 
 $sumPaper = New-ExtPaper -JobId 'JOB-EXT-SUM-001' -Allow 'docs/dispatch-050/sum.md' -External 'output/reports/SHIP.md, output/diagnostics'
 Write-ExtUtf8 (Join-Path $paperRepo 'jobs\inbox\JOB-EXT-SUM-001.md') $sumPaper
 $sumHash = Get-LiveJobInboxSha256 -RepoRoot $paperRepo -JobId 'JOB-EXT-SUM-001'
-$sumBuilt = Build-ExternalWorkspaceApprovalSummary -RepoRoot $paperRepo -PaperText $sumPaper -JobId 'JOB-EXT-SUM-001'
+$sumBuilt = Build-ExternalWorkspaceApprovalSummary -RepoRoot $paperRepo -PaperText $sumPaper -JobId 'JOB-EXT-SUM-001' -SwitchHome $script:ExtLegacySwitchHome
 $sumNotify = Invoke-GitHubResidentDispatchExecutionGateNotify -RepoRoot $paperRepo -JobId 'JOB-EXT-SUM-001' -ContentSha256 $sumHash.Sha256 -PaperText $sumPaper
 $sumText = [string]$sumNotify.Output
 $sumFull = [string]$sumBuilt.Summary
-$sumPass = ([bool]$sumBuilt.Ok -and $sumFull.Contains($paperRoot.Root) -and $sumFull.Contains('output/reports/SHIP.md') -and $sumFull.Contains($paperRoot.Keep) -and $sumFull.Contains('docs/dispatch-050/sum.md') -and $sumText -match 'APPROVAL_NOTIFY=DRY_RUN' -and $sumText.Contains('output/reports/SHIP.md'))
+$sumPass = ([bool]$sumBuilt.Ok -and $sumFull.Contains('Workspace: ') -and $sumFull.Contains($paperRoot.Root) -and $sumFull.Contains('Key: ') -and -not $sumFull.Contains('output/reports/SHIP.md') -and -not $sumFull.Contains($paperRoot.Keep) -and $sumText -match 'APPROVAL_NOTIFY=DRY_RUN' -and $sumText.Contains('Key: '))
 Write-ExtResult 'VAL_EXT_WORKSPACE_GATE_SUMMARY' $sumPass ('reason=' + [string]$sumNotify.Reason + ' built=' + [bool]$sumBuilt.Ok)
 
 function Invoke-ExtJob {
@@ -363,7 +386,7 @@ Write-ExtResult 'VAL_EXT_WORKSPACE_E2E' $e2ePass ('park=' + $e2eLife + '/' + $e2
 $multiE2e = Invoke-ExtJob -Name 'multie2e' -JobId 'JOB-EXT-MULTI-E2E-001' -Case 'e2e' -CopyScripts -MultiProtected
 $multiE2eLife = [string](Get-JobIntakeRecProp $multiE2e.Rec 'lifecycle')
 $multiE2eReason = [string](Get-JobIntakeRecProp $multiE2e.Rec 'reason')
-$multiE2eReg = Read-ExternalWorkspaceRegistration -RepoRoot $multiE2e.Work
+$multiE2eReg = Read-ExternalWorkspaceRegistration -RepoRoot $multiE2e.Work -SwitchHome $script:ExtLegacySwitchHome
 $multiE2eKeepB = Join-Path $multiE2e.Layout.Root 'protected\keep-b.txt'
 $multiE2eKeepC = Join-Path $multiE2e.Layout.Root 'protected\keep-c.txt'
 $multiE2eFilesOk = (([System.IO.File]::ReadAllText($multiE2e.Layout.Keep) -eq "keep`r`n") -and ([System.IO.File]::ReadAllText($multiE2eKeepB) -eq "keep-b`r`n") -and ([System.IO.File]::ReadAllText($multiE2eKeepC) -eq "keep-c`r`n"))
@@ -526,6 +549,154 @@ $promptPass = ($prompt.Contains('Include in your final message a JSON object wit
         -and -not $prompt.Contains('Return changed_paths containing only') `
         -and -not $prompt.Contains('Return every external path'))
 Write-ExtResult 'VAL_EXT_PROMPT_JSON_CONTRACT' $promptPass ('missing=' + ($promptMissing -join ',') + ' json=' + $prompt.Contains('Include in your final message a JSON object with keys:'))
+
+$d077 = New-ExtTemp 'd077'
+$d077Home = Join-Path $d077 'switch'
+$d077One = New-ExtRoot
+$d077Two = New-ExtRoot
+New-Item -ItemType Directory -Force -Path $d077Home | Out-Null
+$d077Json = (@(
+        [ordered]@{ name = 'one'; root = $d077One.Root; protected_files = @($d077One.Keep) },
+        [ordered]@{ name = 'two'; root = $d077Two.Root; protected_files = @($d077Two.Keep) }
+    ) | ConvertTo-Json -Depth 4)
+Write-ExtUtf8 (Join-Path $d077Home 'workspaces.json') ($d077Json + "`r`n")
+$d077Repo = New-ExtTemp 'd077repo'
+$d077Paper = (New-ExtPaper -JobId 'JOB-EXT-077A' -Allow 'docs/reports/two/note.md' -External 'output/reports/SHIP.md, output/diagnostics').Replace("type: external_workspace_poc`r`n", "type: external_workspace_poc`r`nexternal_workspace: two`r`n")
+Write-ExtUtf8 (Join-Path $d077Repo 'jobs\inbox\JOB-EXT-077A.md') $d077Paper
+$d077Reg = Read-ExternalWorkspaceRegistration -RepoRoot $d077Repo -PaperText $d077Paper -SwitchHome $d077Home
+$d077Checked = Test-ExternalWorkspacePaper -RepoRoot $d077Repo -PaperText $d077Paper -SwitchHome $d077Home
+$d077Full = @($d077Checked.Entries | ForEach-Object { [string]$_.Full })
+$d077TwoRoot = [System.IO.Path]::GetFullPath($d077Two.Root).TrimEnd('\')
+$d077Prompt = New-ExternalWorkspaceAgentPrompt -Registration $d077Reg -ReportAbsolute (Join-Path $d077Repo 'docs\reports\two\note.md') -ReportRel 'docs/reports/two/note.md' -ExternalAllow @('output/reports/SHIP.md', 'output/diagnostics')
+$script:ExtWsCase = 'e2e'
+$script:ExtWsSwitchHome = $d077Home
+$d077ShipBefore = [System.IO.File]::ReadAllText($d077Two.Ship)
+$null = & $script:AgentAdapterFixtureLocalValidation.Invoke @{
+    job_id = 'JOB-EXT-077A'; workspace_ref = $d077Repo
+    external_report_abs = (Join-Path $d077Repo 'docs\reports\two\note.md'); external_report_rel = 'docs/reports/two/note.md'
+}
+$d077ShipAfter = [System.IO.File]::ReadAllText($d077Two.Ship)
+$d077OneShip = [System.IO.File]::ReadAllText($d077One.Ship)
+$script:ExtWsSwitchHome = ''
+$d077A = ($d077Reg.Ok -and [string]$d077Reg.Name -eq 'two' -and [string]$d077Reg.Root.TrimEnd('\') -eq $d077TwoRoot `
+        -and (@($d077Reg.ProtectedFiles) -contains [System.IO.Path]::GetFullPath($d077Two.Keep)) `
+        -and -not (@($d077Reg.ProtectedFiles) -contains [System.IO.Path]::GetFullPath($d077One.Keep)) `
+        -and $d077Checked.Ok -and (@($d077Full | Where-Object { $_.StartsWith($d077TwoRoot + '\', [System.StringComparison]::OrdinalIgnoreCase) }).Count -eq @($d077Full).Count) `
+        -and $d077Prompt.Contains('Selected workspace: two at ' + [string]$d077Reg.Root) `
+        -and $d077ShipAfter.Contains('shipped') -and -not $d077OneShip.Contains('shipped') -and ($d077ShipBefore -ne $d077ShipAfter))
+Write-ExtResult 'VAL_EXT_077_NAMED_SECOND' ([bool]$d077A) ('name=' + [string]$d077Reg.Name + ' root=' + [string]$d077Reg.Root + ' paper=' + [string]$d077Checked.Reason)
+$d077Bare = New-ExtPaper -JobId 'JOB-EXT-077B' -Allow 'docs/reports/two/bare.md' -External 'output/reports/SHIP.md, output/diagnostics'
+$d077BReg = Read-ExternalWorkspaceRegistration -RepoRoot $d077Repo -PaperText $d077Bare -SwitchHome $d077Home
+Write-ExtResult 'VAL_EXT_077_AMBIGUOUS' ((-not $d077BReg.Ok) -and [string]$d077BReg.Reason -eq 'EXTERNAL_WORKSPACE_AMBIGUOUS') ([string]$d077BReg.Reason)
+$d077OneHome = Join-Path $d077 'one-switch'
+New-Item -ItemType Directory -Force -Path $d077OneHome | Out-Null
+$d077OneJson = (@([ordered]@{ name = 'only'; root = $d077One.Root; protected_files = @($d077One.Keep) }) | ConvertTo-Json -Depth 4)
+if (-not $d077OneJson.Trim().StartsWith('[')) { $d077OneJson = '[' + $d077OneJson.Trim() + ']' }
+Write-ExtUtf8 (Join-Path $d077OneHome 'workspaces.json') ($d077OneJson + "`r`n")
+$d077OnlyPaper = New-ExtPaper -JobId 'JOB-EXT-077C' -Allow 'docs/reports/only/note.md' -External 'output/reports/SHIP.md, output/diagnostics'
+$d077CReg = Read-ExternalWorkspaceRegistration -RepoRoot $d077Repo -PaperText $d077OnlyPaper -SwitchHome $d077OneHome
+Write-ExtResult 'VAL_EXT_077_SINGLE' ($d077CReg.Ok -and [string]$d077CReg.Name -eq 'only' -and [string]$d077CReg.Root.TrimEnd('\') -eq [System.IO.Path]::GetFullPath($d077One.Root).TrimEnd('\')) ([string]$d077CReg.Name + ' ' + [string]$d077CReg.Reason)
+$d077Unknown = (New-ExtPaper -JobId 'JOB-EXT-077D' -Allow 'docs/reports/two/missing.md' -External 'output/reports/SHIP.md, output/diagnostics').Replace("type: external_workspace_poc`r`n", "type: external_workspace_poc`r`nexternal_workspace: missing`r`n")
+$d077DReg = Read-ExternalWorkspaceRegistration -RepoRoot $d077Repo -PaperText $d077Unknown -SwitchHome $d077Home
+Write-ExtResult 'VAL_EXT_077_UNKNOWN' ((-not $d077DReg.Ok) -and [string]$d077DReg.Reason -eq 'EXTERNAL_WORKSPACE_UNKNOWN') ([string]$d077DReg.Reason)
+$d077LegacyHome = Join-Path $d077 'legacy-switch'
+New-Item -ItemType Directory -Force -Path $d077LegacyHome | Out-Null
+$d077LegacyRepo = New-ExtTemp 'd077legacy'
+Write-ExtRegistration $d077LegacyRepo $d077One.Root @($d077One.Keep)
+$d077LegacyPaper = New-ExtPaper -JobId 'JOB-EXT-077E' -Allow 'docs/dispatch-050/legacy.md' -External 'output/reports/SHIP.md, output/diagnostics'
+$d077EReg = Read-ExternalWorkspaceRegistration -RepoRoot $d077LegacyRepo -PaperText $d077LegacyPaper -SwitchHome $d077LegacyHome
+$d077EPaper = Test-ExternalWorkspacePaper -RepoRoot $d077LegacyRepo -PaperText $d077LegacyPaper -SwitchHome $d077LegacyHome
+$d077NamedLegacy = $d077LegacyPaper.Replace("type: external_workspace_poc`r`n", "type: external_workspace_poc`r`nexternal_workspace: one`r`n")
+$d077ENamed = Read-ExternalWorkspaceRegistration -RepoRoot $d077LegacyRepo -PaperText $d077NamedLegacy -SwitchHome $d077LegacyHome
+$d077E = ($d077EReg.Ok -and [string]$d077EReg.Name -eq '' -and [string]$d077EReg.Root.TrimEnd('\') -eq [System.IO.Path]::GetFullPath($d077One.Root).TrimEnd('\') -and $d077EPaper.Ok -and -not $d077ENamed.Ok -and [string]$d077ENamed.Reason -eq 'EXTERNAL_WORKSPACE_UNKNOWN')
+Write-ExtResult 'VAL_EXT_077_LEGACY' ([bool]$d077E) ('reg=' + [string]$d077EReg.Reason + ' paper=' + [string]$d077EPaper.Reason + ' named=' + [string]$d077ENamed.Reason)
+$d077BadHome = Join-Path $d077 'bad-switch'
+New-Item -ItemType Directory -Force -Path $d077BadHome | Out-Null
+Write-ExtUtf8 (Join-Path $d077BadHome 'workspaces.json') "[{`"name`":`"bad`",`"root`":`"relative`",`"protected_files`":[]}]`r`n"
+$d077BadPaper = New-ExtPaper -JobId 'JOB-EXT-077F' -Allow 'docs/reports/bad/note.md' -External 'output/reports/SHIP.md, output/diagnostics'
+$d077F = Test-ExternalWorkspacePaper -RepoRoot $d077Repo -PaperText $d077BadPaper -SwitchHome $d077BadHome
+$d077F2 = Test-ExternalWorkspacePaper -RepoRoot $d077Repo -PaperText (New-ExtPaper -JobId 'JOB-EXT-077F2' -Allow 'docs/reports/bad/other.md' -External 'output/reports/SHIP.md') -SwitchHome $d077BadHome
+Write-ExtResult 'VAL_EXT_077_INVALID' ((-not $d077F.Ok) -and [string]$d077F.Reason -eq 'EXTERNAL_WORKSPACE_INVALID' -and (-not $d077F2.Ok) -and [string]$d077F2.Reason -eq 'EXTERNAL_WORKSPACE_INVALID') ([string]$d077F.Reason + ' ' + [string]$d077F2.Reason)
+$d077Off = (New-ExtPaper -JobId 'JOB-EXT-077H' -Allow 'docs/dispatch-050/off.md' -External 'output/reports/SHIP.md, output/diagnostics').Replace("type: external_workspace_poc`r`n", "type: external_workspace_poc`r`nexternal_workspace: two`r`n")
+$d077H = Test-ExternalWorkspacePaper -RepoRoot $d077Repo -PaperText $d077Off -SwitchHome $d077Home
+$d077HOther = (New-ExtPaper -JobId 'JOB-EXT-077H2' -Allow 'docs/reports/other/note.md' -External 'output/reports/SHIP.md, output/diagnostics').Replace("type: external_workspace_poc`r`n", "type: external_workspace_poc`r`nexternal_workspace: two`r`n")
+$d077H2 = Test-ExternalWorkspacePaper -RepoRoot $d077Repo -PaperText $d077HOther -SwitchHome $d077Home
+Write-ExtResult 'VAL_EXT_077_REPORT_PREFIX' ((-not $d077H.Ok) -and [string]$d077H.Reason -eq 'OP_ALLOW_PATH_INVALID' -and (-not $d077H2.Ok) -and [string]$d077H2.Reason -eq 'OP_ALLOW_PATH_INVALID') ([string]$d077H.Reason + ' ' + [string]$d077H2.Reason)
+$d077IMap = @{ job_id = 'JOB-EXT-077I'; created_at = '2026-12-12T00:00:00Z'; created_by = 'dispatch-077'; target_agent = 'gamma'; type = 'agent_task_poc'; intake_allow_paths = 'docs/x.md'; external_workspace = 'two' }
+$d077I = Test-JobIntakeEligibility -JobId 'JOB-EXT-077I' -RelPath 'jobs/inbox/JOB-EXT-077I.md' -Map $d077IMap -RawContent "---`r`njob_id: JOB-EXT-077I`r`ntype: agent_task_poc`r`nexternal_workspace: two`r`n---`r`n" -RepoRoot $d077Repo
+Write-ExtResult 'VAL_EXT_077_FIELD_NOT_APPLICABLE' ((-not $d077I.Ok) -and -not $d077I.Eligible -and [string]$d077I.Reason -eq 'EXTERNAL_WORKSPACE_FIELD_NOT_APPLICABLE') ([string]$d077I.Reason)
+$d077SumPaper = $d077Paper.Replace('docs/reports/two/note.md', 'docs/reports/two/summary.md')
+$d077Sum = Build-ExternalWorkspaceApprovalSummary -RepoRoot $d077Repo -PaperText $d077SumPaper -JobId 'JOB-EXT-077A' -SwitchHome $d077Home
+$d077J = ($d077Sum.Ok -and [string]$d077Sum.Summary.Contains('Workspace: two (') -and [string]$d077Sum.Summary.Contains([string]$d077Reg.Root) -and [string]$d077Sum.Summary.Contains('Key: '))
+Write-ExtResult 'VAL_EXT_077_SUMMARY' ([bool]$d077J) ([string]$d077Sum.Reason + ' ' + [string]$d077Sum.Summary)
+
+$d080Marker = 'DISPATCH080_TASK_MARKER_sentence_unique'
+$d080Paper = (New-ExtPaper -JobId 'JOB-EXT-080A' -Allow 'docs/reports/two/task.md' -External 'output/reports/SHIP.md').Replace("body`r`n", ("## Task`r`n" + $d080Marker + "`r`n"))
+$d080Prompt = New-ExternalWorkspaceAgentPrompt -Registration $promptReg -ReportAbsolute $promptAbs -ReportRel $promptRel -ExternalAllow $promptAllow -PaperText $d080Paper
+$d080Scaffold = $d080Prompt.IndexOf('Do not commit, push, or publish.')
+$d080Intro = $d080Prompt.IndexOf('The job paper follows and is the task to carry out.')
+$d080MarkAt = $d080Prompt.IndexOf($d080Marker)
+$d080MarkerOk = ($d080Scaffold -ge 0 -and $d080Intro -gt $d080Scaffold -and $d080MarkAt -gt $d080Intro)
+Write-ExtResult 'VAL_EXT_080_TASK_MARKER' $d080MarkerOk ('scaffold=' + $d080Scaffold + ' intro=' + $d080Intro + ' marker=' + $d080MarkAt)
+$d080BoundsOk = ($d080Intro -gt $d080Scaffold -and $d080Prompt.Contains('The bounds above are hard limits') -and $d080Prompt.Contains('conflicts are reported, not followed'))
+Write-ExtResult 'VAL_EXT_080_BOUNDS_PRECEDENCE' $d080BoundsOk ('intro=' + $d080Intro)
+$d080Head = 'T080HEAD'
+$d080Tail = 'T080TAIL_SHOULD_BE_CUT'
+$d080Long = $d080Head + ('x' * 8000) + $d080Tail
+$d080Cut = New-ExternalWorkspaceAgentPrompt -Registration $promptReg -ReportAbsolute $promptAbs -ReportRel $promptRel -ExternalAllow $promptAllow -PaperText $d080Long
+$d080Keep = $d080Long.Substring(0, 8000)
+$d080CutAt = $d080Cut.LastIndexOf($d080Keep)
+$d080CutScaf = $d080Cut.IndexOf('Do not commit, push, or publish.')
+$d080TruncOk = ($d080Long.Length -gt 8000 -and $d080CutScaf -ge 0 -and $d080CutAt -gt $d080CutScaf -and $d080Cut.Contains($d080Head) -and -not $d080Cut.Contains($d080Tail))
+Write-ExtResult 'VAL_EXT_080_TRUNCATION' $d080TruncOk ('paper=' + $d080Long.Length + ' kept=' + $d080Keep.Length + ' tail=' + $d080Cut.Contains($d080Tail))
+
+function Get-ExtPaperFileKey([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = [System.IO.File]::OpenRead($Path)
+    try {
+        $hex = ([System.BitConverter]::ToString($sha.ComputeHash($fs))).Replace('-', '').ToLowerInvariant()
+        return $hex.Substring(0, 8)
+    }
+    finally { $fs.Dispose(); $sha.Dispose() }
+}
+function Test-ExtThreeLineSummary([string]$Summary, [string]$Line1, [string]$Key, [string]$Line3) {
+    $want = $Line1 + "`n" + ('Key: ' + $Key) + "`n" + $Line3
+    return ($Summary -ceq $want)
+}
+
+$cNamedPaper = $d077SumPaper
+$cNamedPath = Join-Path $d077Repo 'jobs\inbox\JOB-EXT-089A.md'
+Write-ExtUtf8 $cNamedPath $cNamedPaper
+$cNamed = Build-ExternalWorkspaceApprovalSummary -RepoRoot $d077Repo -PaperText $cNamedPaper -JobId 'JOB-EXT-077A' -SwitchHome $d077Home
+$cNamedKey = Get-ExtPaperFileKey $cNamedPath
+$cNamedLine1 = 'Workspace: two (' + [string]$d077Reg.Root + ')'
+Write-ExtResult 'VAL_EXT_089_NAMED' ([bool]$cNamed.Ok -and (Test-ExtThreeLineSummary ([string]$cNamed.Summary) $cNamedLine1 $cNamedKey 'Publication is automatic; this approval covers it.')) ([string]$cNamed.Summary)
+
+$cUnnamedPaper = New-ExtPaper -JobId 'JOB-EXT-089B' -Allow 'docs/dispatch-050/sum.md' -External 'output/reports/SHIP.md, output/diagnostics'
+$cUnnamedPath = Join-Path $paperRepo 'jobs\inbox\JOB-EXT-089B.md'
+Write-ExtUtf8 $cUnnamedPath $cUnnamedPaper
+$cUnnamedReg = Read-ExternalWorkspaceRegistration -RepoRoot $paperRepo -PaperText $cUnnamedPaper -SwitchHome $script:ExtLegacySwitchHome
+$cUnnamed = Build-ExternalWorkspaceApprovalSummary -RepoRoot $paperRepo -PaperText $cUnnamedPaper -JobId 'JOB-EXT-089B' -SwitchHome $script:ExtLegacySwitchHome
+$cUnnamedKey = Get-ExtPaperFileKey $cUnnamedPath
+Write-ExtResult 'VAL_EXT_089_UNNAMED' ([bool]$cUnnamed.Ok -and (Test-ExtThreeLineSummary ([string]$cUnnamed.Summary) ('Workspace: ' + [string]$cUnnamedReg.Root) $cUnnamedKey 'Publication is automatic; this approval covers it.')) ([string]$cUnnamed.Summary)
+
+$cHoldPaper = $cUnnamedPaper.Replace("external_allow_paths: output/reports/SHIP.md, output/diagnostics`r`n", "external_allow_paths: output/reports/SHIP.md, output/diagnostics`r`npublication: hold`r`n")
+$cHoldPath = Join-Path $paperRepo 'jobs\inbox\JOB-EXT-089C.md'
+Write-ExtUtf8 $cHoldPath $cHoldPaper
+$cHold = Build-ExternalWorkspaceApprovalSummary -RepoRoot $paperRepo -PaperText $cHoldPaper -JobId 'JOB-EXT-089C' -SwitchHome $script:ExtLegacySwitchHome
+$cHoldKey = Get-ExtPaperFileKey $cHoldPath
+Write-ExtResult 'VAL_EXT_089_HOLD' ([bool]$cHold.Ok -and (Test-ExtThreeLineSummary ([string]$cHold.Summary) ('Workspace: ' + [string]$cUnnamedReg.Root) $cHoldKey 'Results park for a local publish decision.')) ([string]$cHold.Summary)
+
+$cKeyPaper = New-ExtPaper -JobId 'JOB-EXT-089D' -Allow 'docs/dispatch-050/sum.md' -External 'output/reports/SHIP.md, output/diagnostics'
+$cKeyPath = Join-Path $paperRepo 'jobs\inbox\JOB-EXT-089D.md'
+Write-ExtUtf8 $cKeyPath $cKeyPaper
+$cKeyBuilt = Build-ExternalWorkspaceApprovalSummary -RepoRoot $paperRepo -PaperText $cKeyPaper -JobId 'JOB-EXT-089D' -SwitchHome $script:ExtLegacySwitchHome
+$cKeyFile = Get-ExtPaperFileKey $cKeyPath
+Write-ExtResult 'VAL_EXT_089_KEY' ([bool]$cKeyBuilt.Ok -and [string]$cKeyBuilt.Summary.Contains('Key: ' + $cKeyFile)) ('file=' + $cKeyFile + ' summary=' + [string]$cKeyBuilt.Summary)
+
+$cShapeLines = @(([string]$cUnnamed.Summary) -split "`n")
+$cShapeOk = ($cShapeLines.Count -eq 3 -and $cShapeLines[0].StartsWith('Workspace: ') -and $cShapeLines[1] -eq ('Key: ' + $cUnnamedKey) -and $cShapeLines[2] -eq 'Publication is automatic; this approval covers it.')
+Write-ExtResult 'VAL_EXT_089_SHAPE' $cShapeOk ('lines=' + $cShapeLines.Count)
 
 Write-Host ('EXT_WORKSPACE_VALIDATION passes=' + $script:ExtPasses + ' fails=' + $script:ExtFails)
 if ($script:ExtFails -gt 0) { exit 1 }

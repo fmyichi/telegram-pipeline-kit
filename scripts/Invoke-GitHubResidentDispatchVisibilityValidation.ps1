@@ -432,6 +432,236 @@ try {
         $fail++
     }
 
+    # ========== DISPATCH-089 Section B: refusal notice once per paper version ==========
+    function Get-VisRefusalCaptures([string]$Root) {
+        $dir = Join-Path $Root '.pipeline-local\github-resident-dispatch'
+        if (-not (Test-Path -LiteralPath $dir)) { return @() }
+        return @(Get-ChildItem -LiteralPath $dir -Filter 'sync-ineligible-notice-*.capture.json' -File -ErrorAction SilentlyContinue)
+    }
+    function Read-VisCaptureText($File) {
+        if ($null -eq $File) { return '' }
+        try { return [string]((Get-Content -LiteralPath $File.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).text) } catch { return '' }
+    }
+
+    $fxB = New-VisFixture -Main $main
+    [void]$tmpRoots.Add($fxB)
+    $env:PIPELINE_REPO_BINDING_PATH = Join-Path $fxB '.pipeline-local\repo-binding.json'
+    $script:GitHubResidentDispatchSkipFetch = $true
+    $script:GitHubResidentDispatchTrustOverride = $true
+    $script:GitHubResidentDispatchOriginRef = 'main'
+    $script:GitHubResidentDispatchLifecycleNotifyDryRun = $true
+    [void](Initialize-GitHubResidentDispatchActivation -RepoRoot $fxB)
+    $badB = 'JOB-VIS-089-BAD'
+    $badBPath = Join-Path $fxB ('jobs\inbox\' + $badB + '.md')
+    [System.IO.File]::WriteAllText($badBPath, ("---`njob_id: $badB`n---`nbody`n"))
+    [void](& git -C $fxB add -A)
+    [void](& git -C $fxB commit -m 'add-089-bad')
+    $shaB1 = (Get-FileHash -LiteralPath $badBPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $keyB1 = $shaB1.Substring(0, 8)
+    $null = Sync-GitHubResidentDispatchQueue -RepoRoot $fxB
+    $capsB1 = @(Get-VisRefusalCaptures $fxB)
+    $textB1 = ''
+    if ($capsB1.Count -eq 1) { $textB1 = Read-VisCaptureText $capsB1[0] }
+    $aOk = ($capsB1.Count -eq 1 -and $textB1.Contains('Blocked') -and $textB1.Contains($badB) -and $textB1.Contains('[SYNC_INELIGIBLE]') -and $textB1.Contains('Key: ' + $keyB1) -and $textB1.Contains('MALFORMED_FRONT_MATTER'))
+    if ($aOk) { Write-Val 'VAL_VIS_089_B_FIRST=PASS' } else { Write-Val ('VAL_VIS_089_B_FIRST=FAIL caps=' + $capsB1.Count + ' text=' + $textB1); $fail++ }
+
+    $null = Sync-GitHubResidentDispatchQueue -RepoRoot $fxB
+    $capsB2 = @(Get-VisRefusalCaptures $fxB)
+    if ($capsB2.Count -eq 1) { Write-Val 'VAL_VIS_089_B_REPEAT=PASS' } else { Write-Val ('VAL_VIS_089_B_REPEAT=FAIL caps=' + $capsB2.Count); $fail++ }
+
+    $restartPs1 = Join-Path $fxB 'restart-sync.ps1'
+    $restartBody = @(
+        '$ErrorActionPreference = ''Stop'''
+        ('. ''' + (Join-Path $fxB 'scripts\RepoBindingCommon.ps1') + '''')
+        ('. ''' + (Join-Path $fxB 'scripts\ApprovalGateCommon.ps1') + '''')
+        ('. ''' + (Join-Path $fxB 'scripts\PipelineFinalizerCommon.ps1') + '''')
+        ('. ''' + (Join-Path $fxB 'scripts\PipelineControlPlaneHostCommon.ps1') + '''')
+        ('. ''' + (Join-Path $fxB 'scripts\SingleJobExecutionScopeCommon.ps1') + '''')
+        ('. ''' + (Join-Path $fxB 'scripts\JobIntakeCommon.ps1') + '''')
+        ('. ''' + (Join-Path $fxB 'scripts\AgentAdapterCommon.ps1') + '''')
+        ('. ''' + (Join-Path $fxB 'scripts\AgentTaskBridgeCommon.ps1') + '''')
+        ('. ''' + (Join-Path $fxB 'scripts\GitHubResidentDispatchCommon.ps1') + '''')
+        '$script:GitHubResidentDispatchSkipFetch = $true'
+        '$script:GitHubResidentDispatchTrustOverride = $true'
+        '$script:GitHubResidentDispatchOriginRef = ''main'''
+        '$script:GitHubResidentDispatchLifecycleNotifyDryRun = $true'
+        ('$env:PIPELINE_REPO_BINDING_PATH = ''' + (Join-Path $fxB '.pipeline-local\repo-binding.json') + '''')
+        ('$null = Sync-GitHubResidentDispatchQueue -RepoRoot ''' + $fxB + '''')
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($restartPs1, $restartBody)
+    $restartOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $restartPs1 2>&1
+    $capsB3 = @(Get-VisRefusalCaptures $fxB)
+    if ($capsB3.Count -eq 1 -and $LASTEXITCODE -eq 0) { Write-Val 'VAL_VIS_089_B_RESTART=PASS' } else { Write-Val ('VAL_VIS_089_B_RESTART=FAIL caps=' + $capsB3.Count + ' exit=' + $LASTEXITCODE + ' out=' + (($restartOut | ForEach-Object { "$_" }) -join ' ')); $fail++ }
+
+    [System.IO.File]::WriteAllText($badBPath, ("---`njob_id: $badB`ncreated_at: x`n---`nbody2`n"))
+    [void](& git -C $fxB add -A)
+    [void](& git -C $fxB commit -m 'mut-089-bad')
+    $shaB2 = (Get-FileHash -LiteralPath $badBPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $keyB2 = $shaB2.Substring(0, 8)
+    $null = Sync-GitHubResidentDispatchQueue -RepoRoot $fxB
+    $capsB4 = @(Get-VisRefusalCaptures $fxB)
+    $textB4 = ''
+    $newCap = @($capsB4 | Where-Object { $_.Name -eq ('sync-ineligible-notice-' + $keyB2 + '.capture.json') })
+    if ($newCap.Count -eq 1) { $textB4 = Read-VisCaptureText $newCap[0] }
+    $dOk = ($shaB1 -ne $shaB2 -and $capsB4.Count -eq 2 -and $textB4.Contains('Key: ' + $keyB2) -and $textB4.Contains('[SYNC_INELIGIBLE]'))
+    if ($dOk) { Write-Val 'VAL_VIS_089_B_CHANGED=PASS' } else { Write-Val ('VAL_VIS_089_B_CHANGED=FAIL caps=' + $capsB4.Count + ' key=' + $keyB2 + ' text=' + $textB4); $fail++ }
+
+    $fxE = New-VisFixture -Main $main
+    [void]$tmpRoots.Add($fxE)
+    $env:PIPELINE_REPO_BINDING_PATH = Join-Path $fxE '.pipeline-local\repo-binding.json'
+    $script:GitHubResidentDispatchSkipFetch = $true
+    $script:GitHubResidentDispatchTrustOverride = $true
+    $script:GitHubResidentDispatchOriginRef = 'main'
+    [void](Initialize-GitHubResidentDispatchActivation -RepoRoot $fxE)
+    $okE = 'JOB-VIS-089-OK'
+    $okEPath = Join-Path $fxE ('jobs\inbox\' + $okE + '.md')
+    $okBody = @(
+        '---'
+        ('job_id: ' + $okE)
+        'created_at: 2026-12-21'
+        'created_by: alpha'
+        'target_agent: gamma'
+        'type: full_e2e_validation'
+        'intake_allow_paths: docs/fixtures/resident/a.md'
+        'intake_preferred_adapter: cursor_cli_v1'
+        '---'
+        ''
+        '# eligible'
+        ''
+    ) -join "`n"
+    [System.IO.File]::WriteAllText($okEPath, $okBody)
+    [void](& git -C $fxE add -A)
+    [void](& git -C $fxE commit -m 'add-089-ok')
+    $syncE = Sync-GitHubResidentDispatchQueue -RepoRoot $fxE
+    $capsE = @(Get-VisRefusalCaptures $fxE)
+    $logE = ''
+    $logEPath = Get-GitHubResidentDispatchLogPath -RepoRoot $fxE
+    if (Test-Path -LiteralPath $logEPath) { $logE = [string](Get-Content -LiteralPath $logEPath -Raw) }
+    $eOk = ($capsE.Count -eq 0 -and -not $logE.Contains('SYNC_INELIGIBLE job=' + $okE))
+    if ($eOk) { Write-Val 'VAL_VIS_089_B_ELIGIBLE=PASS' } else { Write-Val ('VAL_VIS_089_B_ELIGIBLE=FAIL caps=' + $capsE.Count + ' sync=' + [string]$syncE.Reason + ' log=' + $logE); $fail++ }
+
+    # ========== DISPATCH-090 Section 2: refusal notice only if never selected ==========
+    function New-VisFixedPaper([string]$JobId, [string]$ReportRel) {
+        return (@(
+            '---'
+            ('job_id: ' + $JobId)
+            'created_at: 2026-12-21'
+            'created_by: alpha'
+            'target_agent: gamma'
+            'type: fixed_operation_poc'
+            'intake_preferred_adapter: fixture_v1'
+            'operation: demo'
+            'operation_args: {}'
+            ('intake_allow_paths: ' + $ReportRel)
+            '---'
+            ''
+            '# vis 090'
+            ''
+        ) -join "`n")
+    }
+    function Write-VisFixedCatalog([string]$Root) {
+        $psExe = [string](Get-Command powershell.exe).Source
+        $cat = @{
+            version = 1
+            operations = @(
+                @{
+                    name = 'demo'
+                    description = 'Demo'
+                    argv = @($psExe, '-NoProfile', '-File', 'C:\op.ps1', '{args_file}', '{result_file}')
+                    parameters = @()
+                    timeout_sec = 10
+                    result_fields = @()
+                }
+            )
+        } | ConvertTo-Json -Depth 8 -Compress
+        $catPath = Join-Path $Root '.pipeline-local\operations\catalog.json'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $catPath) | Out-Null
+        [System.IO.File]::WriteAllText($catPath, $cat)
+    }
+    function Get-VisQueuedSha([string]$Root, [string]$JobId) {
+        $q = Read-GitHubResidentDispatchQueue -RepoRoot $Root
+        foreach ($it in @($q.items)) {
+            if ([string]$it.job_id -eq $JobId) { return [string]$it.content_sha256 }
+        }
+        return ''
+    }
+
+    $fxF = New-VisFixture -Main $main
+    [void]$tmpRoots.Add($fxF)
+    $env:PIPELINE_REPO_BINDING_PATH = Join-Path $fxF '.pipeline-local\repo-binding.json'
+    $script:GitHubResidentDispatchSkipFetch = $true
+    $script:GitHubResidentDispatchTrustOverride = $true
+    $script:GitHubResidentDispatchOriginRef = 'main'
+    $script:GitHubResidentDispatchLifecycleNotifyDryRun = $true
+    [void](Initialize-GitHubResidentDispatchActivation -RepoRoot $fxF)
+    Write-VisFixedCatalog -Root $fxF
+    $jobF = 'JOB-VIS-090-PARK'
+    $reportF = 'docs/reports/JOB-VIS-090-PARK.md'
+    $pathF = Join-Path $fxF ('jobs\inbox\' + $jobF + '.md')
+    [System.IO.File]::WriteAllText($pathF, (New-VisFixedPaper -JobId $jobF -ReportRel $reportF))
+    [void](& git -C $fxF add -A)
+    [void](& git -C $fxF commit -m 'add-090-park')
+    $null = Sync-GitHubResidentDispatchQueue -RepoRoot $fxF
+    $shaF = Get-VisQueuedSha -Root $fxF -JobId $jobF
+    $reportFullF = Join-Path $fxF ($reportF -replace '/', '\')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $reportFullF) | Out-Null
+    [System.IO.File]::WriteAllText($reportFullF, "parked report`n")
+    Save-JobIntakeJobRecord -RepoRoot $fxF -JobId $jobF -Rec @{
+        schema_version = 1
+        job_id = $jobF
+        content_sha256 = $shaF
+        lifecycle = 'AWAITING_PUBLICATION_DECISION'
+        post_approval_report_rel = $reportF
+    }
+    $qF = Read-GitHubResidentDispatchQueue -RepoRoot $fxF
+    $qF = Update-GitHubResidentDispatchQueueItemFields -Queue $qF -JobId $jobF -ContentSha256 $shaF -Set @{ status = 'parked' }
+    Save-GitHubResidentDispatchQueue -RepoRoot $fxF -Queue $qF
+    $null = Sync-GitHubResidentDispatchQueue -RepoRoot $fxF
+    $capsF = @(Get-VisRefusalCaptures $fxF)
+    $logF = ''
+    $logFPath = Get-GitHubResidentDispatchLogPath -RepoRoot $fxF
+    if (Test-Path -LiteralPath $logFPath) { $logF = [string](Get-Content -LiteralPath $logFPath -Raw) }
+    $fOk = ($capsF.Count -eq 0 -and $logF.Contains('SYNC_INELIGIBLE job=' + $jobF + ' reason=OP_REPORT_EXISTS') -and $logF.Contains('SYNC_INELIGIBLE_NOTIFY job=' + $jobF) -and $logF.Contains('send=SUPPRESSED_WAS_SELECTED'))
+    if ($fOk) { Write-Val 'VAL_VIS_090_F_PARKED_REPORT=PASS' } else { Write-Val ('VAL_VIS_090_F_PARKED_REPORT=FAIL caps=' + $capsF.Count + ' log=' + $logF); $fail++ }
+
+    $fxG = New-VisFixture -Main $main
+    [void]$tmpRoots.Add($fxG)
+    $env:PIPELINE_REPO_BINDING_PATH = Join-Path $fxG '.pipeline-local\repo-binding.json'
+    $script:GitHubResidentDispatchSkipFetch = $true
+    $script:GitHubResidentDispatchTrustOverride = $true
+    $script:GitHubResidentDispatchOriginRef = 'main'
+    $script:GitHubResidentDispatchLifecycleNotifyDryRun = $true
+    [void](Initialize-GitHubResidentDispatchActivation -RepoRoot $fxG)
+    Write-VisFixedCatalog -Root $fxG
+    $jobG = 'JOB-VIS-090-TERM'
+    $reportG = 'docs/reports/JOB-VIS-090-TERM.md'
+    $pathG = Join-Path $fxG ('jobs\inbox\' + $jobG + '.md')
+    [System.IO.File]::WriteAllText($pathG, (New-VisFixedPaper -JobId $jobG -ReportRel $reportG))
+    [void](& git -C $fxG add -A)
+    [void](& git -C $fxG commit -m 'add-090-term')
+    $null = Sync-GitHubResidentDispatchQueue -RepoRoot $fxG
+    $shaG = Get-VisQueuedSha -Root $fxG -JobId $jobG
+    $reportFullG = Join-Path $fxG ($reportG -replace '/', '\')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $reportFullG) | Out-Null
+    [System.IO.File]::WriteAllText($reportFullG, "terminal report`n")
+    Save-JobIntakeJobRecord -RepoRoot $fxG -JobId $jobG -Rec @{
+        schema_version = 1
+        job_id = $jobG
+        content_sha256 = $shaG
+        lifecycle = 'COMPLETED'
+        post_approval_report_rel = $reportG
+    }
+    $qG = Read-GitHubResidentDispatchQueue -RepoRoot $fxG
+    $qG = Update-GitHubResidentDispatchQueueItemFields -Queue $qG -JobId $jobG -ContentSha256 $shaG -Set @{ status = 'terminal'; terminal_lifecycle = 'COMPLETED' }
+    Save-GitHubResidentDispatchQueue -RepoRoot $fxG -Queue $qG
+    $null = Sync-GitHubResidentDispatchQueue -RepoRoot $fxG
+    $capsG = @(Get-VisRefusalCaptures $fxG)
+    $logG = ''
+    $logGPath = Get-GitHubResidentDispatchLogPath -RepoRoot $fxG
+    if (Test-Path -LiteralPath $logGPath) { $logG = [string](Get-Content -LiteralPath $logGPath -Raw) }
+    $gOk = ($capsG.Count -eq 0 -and $logG.Contains('SYNC_INELIGIBLE job=' + $jobG + ' reason=OP_REPORT_EXISTS') -and $logG.Contains('send=SUPPRESSED_WAS_SELECTED'))
+    if ($gOk) { Write-Val 'VAL_VIS_090_G_TERMINAL=PASS' } else { Write-Val ('VAL_VIS_090_G_TERMINAL=FAIL caps=' + $capsG.Count + ' log=' + $logG); $fail++ }
+
     # ========== VAL_VIS_DRYRUN_SHA ==========
     $fxD = New-VisFixture -Main $main
     [void]$tmpRoots.Add($fxD)

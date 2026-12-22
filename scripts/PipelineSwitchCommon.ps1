@@ -71,6 +71,203 @@ function Save-PipelineSwitchRegistry {
     return $path
 }
 
+function Get-PipelineSwitchWorkspacesPath {
+    param([string]$SwitchHome = '')
+    return (Join-Path (Get-PipelineSwitchHome -SwitchHome $SwitchHome) 'workspaces.json')
+}
+
+function Test-PipelineSwitchPathContains {
+    param([string]$Parent, [string]$Child)
+    if ([string]::IsNullOrWhiteSpace($Parent) -or [string]::IsNullOrWhiteSpace($Child)) { return $false }
+    $parentFull = Get-PipelineSwitchNormalizedPath $Parent
+    $childFull = Get-PipelineSwitchNormalizedPath $Child
+    if ([string]::IsNullOrWhiteSpace($parentFull) -or [string]::IsNullOrWhiteSpace($childFull)) { return $false }
+    $prefix = $parentFull.TrimEnd('\') + '\'
+    return $childFull.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-PipelineSwitchPathsOverlap {
+    param([string]$Left, [string]$Right)
+    if ([string]::IsNullOrWhiteSpace($Left) -or [string]::IsNullOrWhiteSpace($Right)) { return $false }
+    $a = (Get-PipelineSwitchNormalizedPath $Left).TrimEnd('\')
+    $b = (Get-PipelineSwitchNormalizedPath $Right).TrimEnd('\')
+    if ([string]::IsNullOrWhiteSpace($a) -or [string]::IsNullOrWhiteSpace($b)) { return $false }
+    if ($a.Equals($b, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return ((Test-PipelineSwitchPathContains -Parent $a -Child $b) -or (Test-PipelineSwitchPathContains -Parent $b -Child $a))
+}
+
+function Get-PipelineSwitchWorkspaceValueList($Raw) {
+    $list = New-Object System.Collections.Generic.List[string]
+    if ($null -eq $Raw) { return @() }
+    if ($Raw -is [string]) {
+        $s = ([string]$Raw).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($s)) { [void]$list.Add($s) }
+        return @($list.ToArray())
+    }
+    foreach ($item in @($Raw)) {
+        if ($null -eq $item) { continue }
+        $s = ([string]$item).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($s)) { [void]$list.Add($s) }
+    }
+    return @($list.ToArray())
+}
+
+function Test-PipelineSwitchWorkspaceEntries {
+    <# DISPATCH-077. Any failure invalidates the whole registry. #>
+    param($Entries, [string]$SwitchHome = '', [switch]$AllowMissingProtected)
+    $normalized = New-Object System.Collections.Generic.List[object]
+    $names = @{}
+    $roots = New-Object System.Collections.Generic.List[string]
+    $rowList = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Entries) { }
+    elseif (($Entries -is [System.Collections.IList]) -and -not ($Entries -is [string])) {
+        foreach ($row in $Entries) { if ($null -ne $row) { [void]$rowList.Add($row) } }
+    }
+    else { [void]$rowList.Add($Entries) }
+    foreach ($row in $rowList) {
+        $rawMap = @{}
+        if ($row -is [hashtable]) {
+            foreach ($k in @($row.Keys)) { $rawMap[[string]$k] = $row[$k] }
+        }
+        elseif ($null -ne $row) {
+            foreach ($p in @($row.PSObject.Properties)) { $rawMap[$p.Name] = $p.Value }
+        }
+        $map = @{}
+        foreach ($k in @($rawMap.Keys)) { $map[[string]$k.ToLowerInvariant()] = $rawMap[$k] }
+        if (-not $map.ContainsKey('protected_files') -and $map.ContainsKey('protectedfiles')) {
+            $map['protected_files'] = $map['protectedfiles']
+        }
+        if ($null -eq $map -or -not $map.ContainsKey('name') -or -not $map.ContainsKey('root')) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+        }
+        $name = ([string]$map['name']).Trim()
+        if ($name -notmatch '^[a-z0-9][a-z0-9-]*$') {
+            return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+        }
+        $nameKey = $name.ToLowerInvariant()
+        if ($names.ContainsKey($nameKey)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+        }
+        $names[$nameKey] = $true
+        $rootText = [string]$map['root']
+        if ([string]::IsNullOrWhiteSpace($rootText) -or -not [System.IO.Path]::IsPathRooted($rootText)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+        }
+        $rootFull = ''
+        try { $rootFull = Get-PipelineSwitchNormalizedPath $rootText } catch { $rootFull = '' }
+        if ([string]::IsNullOrWhiteSpace($rootFull) -or -not (Test-Path -LiteralPath $rootFull -PathType Container)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+        }
+        foreach ($prior in @($roots)) {
+            if (Test-PipelineSwitchPathsOverlap -Left $prior -Right $rootFull) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+            }
+        }
+        $protectedRaw = $null
+        if ($map.ContainsKey('protected_files')) { $protectedRaw = $map['protected_files'] }
+        $protected = New-Object System.Collections.Generic.List[string]
+        $seen = @{}
+        foreach ($item in @(Get-PipelineSwitchWorkspaceValueList $protectedRaw)) {
+            if (-not [System.IO.Path]::IsPathRooted($item)) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+            }
+            $full = ''
+            try { $full = [System.IO.Path]::GetFullPath($item) } catch { $full = '' }
+            if ([string]::IsNullOrWhiteSpace($full)) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+            }
+            $exists = Test-Path -LiteralPath $full -PathType Leaf
+            if (-not $exists -and -not $AllowMissingProtected) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+            }
+            if (-not $exists -and (Test-Path -LiteralPath $full -PathType Container)) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+            }
+            if (-not (Test-PipelineSwitchPathContains -Parent $rootFull -Child $full)) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+            }
+            $key = $full.ToLowerInvariant()
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            [void]$protected.Add($full)
+        }
+        [void]$roots.Add($rootFull)
+        [void]$normalized.Add([pscustomobject]@{
+                Name = $name; Root = $rootFull; ProtectedFiles = [string[]]@($protected.ToArray())
+            })
+    }
+    $reg = Read-PipelineSwitchRegistry -SwitchHome $SwitchHome
+    if (-not $reg.Ok) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+    }
+    foreach ($row in @($reg.Entries)) {
+        $clone = ''
+        if ($null -ne $row -and $null -ne $row.PSObject.Properties['clone_path']) { $clone = [string]$row.clone_path }
+        if ([string]::IsNullOrWhiteSpace($clone)) { continue }
+        foreach ($rootFull in @($roots)) {
+            if (Test-PipelineSwitchPathsOverlap -Left $clone -Right $rootFull) {
+                return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @() }
+            }
+        }
+    }
+    return [pscustomobject]@{ Ok = $true; Reason = ''; Entries = @($normalized.ToArray()) }
+}
+
+function Read-PipelineSwitchWorkspaces {
+    param([string]$SwitchHome = '', [switch]$AllowMissingProtected)
+    $path = Get-PipelineSwitchWorkspacesPath -SwitchHome $SwitchHome
+    if (-not (Test-Path -LiteralPath $path)) {
+        return [pscustomobject]@{ Ok = $true; Reason = ''; Entries = @(); Path = $path; Absent = $true }
+    }
+    $raw = ''
+    try { $raw = [System.IO.File]::ReadAllText($path) } catch {
+        return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @(); Path = $path; Absent = $false }
+    }
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @(); Path = $path; Absent = $false }
+    }
+    $obj = $null
+    try { $obj = $raw | ConvertFrom-Json } catch {
+        return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @(); Path = $path; Absent = $false }
+    }
+    if ($null -ne $obj -and $obj -isnot [System.Array]) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Entries = @(); Path = $path; Absent = $false }
+    }
+    $rows = @()
+    if ($null -ne $obj) { $rows = @($obj) }
+    $checked = Test-PipelineSwitchWorkspaceEntries -Entries $rows -SwitchHome $SwitchHome -AllowMissingProtected:$AllowMissingProtected
+    return [pscustomobject]@{
+        Ok = [bool]$checked.Ok; Reason = [string]$checked.Reason; Entries = @($checked.Entries)
+        Path = $path; Absent = $false
+    }
+}
+
+function Save-PipelineSwitchWorkspaces {
+    param([string]$SwitchHome = '', [Parameter(Mandatory = $true)]$Entries)
+    $switchDir = Get-PipelineSwitchHome -SwitchHome $SwitchHome
+    if (-not (Test-Path -LiteralPath $switchDir)) { New-Item -ItemType Directory -Force -Path $switchDir | Out-Null }
+    $path = Get-PipelineSwitchWorkspacesPath -SwitchHome $SwitchHome
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($row in @($Entries)) {
+        [void]$list.Add([ordered]@{
+                name = [string]$row.Name
+                root = [string]$row.Root
+                protected_files = @($row.ProtectedFiles)
+            })
+    }
+    if ($list.Count -eq 0) {
+        $json = '[]'
+    }
+    else {
+        $json = ($list.ToArray() | ConvertTo-Json -Depth 6)
+        if ([string]::IsNullOrWhiteSpace($json) -or $json.Trim() -eq 'null') { $json = '[]' }
+        if ($list.Count -eq 1) { $json = '[' + $json.Trim() + ']' }
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($path, ($json + "`n"), $utf8)
+    return $path
+}
+
 function Read-PipelineSwitchBinding {
     param([Parameter(Mandatory = $true)][string]$ClonePath)
     $path = Join-Path $ClonePath '.pipeline-local\repo-binding.json'

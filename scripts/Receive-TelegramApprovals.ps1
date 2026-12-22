@@ -61,6 +61,25 @@ function Parse-CallbackData([string]$Data) {
     return [pscustomobject]@{ Ok = $true; Action = $action; Token = $Matches[2]; Reason = '' }
 }
 
+function Import-ResidentPublicationReleaseParser {
+    # DISPATCH-086: the one definition lives in the resident common file.
+    if (Get-Command Parse-PublicationReleaseCallback -ErrorAction SilentlyContinue) { return }
+    $common = Join-Path $here 'GitHubResidentDispatchCommon.ps1'
+    if (Test-Path -LiteralPath $common) { . $common }
+}
+
+function Write-ResidentReleaseRefusal {
+    param([string]$RepoRoot, [string]$JobId, [string]$Action, [string]$Reason)
+    if ([string]::IsNullOrWhiteSpace($RepoRoot)) { return }
+    if (-not (Get-Command Write-PublicationReleaseRefusal -ErrorAction SilentlyContinue)) {
+        $common = Join-Path $here 'GitHubResidentDispatchCommon.ps1'
+        if (Test-Path -LiteralPath $common) { . $common }
+    }
+    if (Get-Command Write-PublicationReleaseRefusal -ErrorAction SilentlyContinue) {
+        Write-PublicationReleaseRefusal -RepoRoot $RepoRoot -JobId $JobId -Action $Action -Reason $Reason
+    }
+}
+
 function Process-ApprovalDecision {
     param(
         [hashtable]$State,
@@ -311,9 +330,10 @@ function Test-SelectedApprovalReceiveBatch {
         [string]$SelectedJobId,
         [int64]$SavedOffset
     )
+    Import-ResidentPublicationReleaseParser
     $list = @($Updates)
     if ($list.Count -eq 0) {
-        return [pscustomobject]@{ Ok = $true; Reason = ''; Items = @(); SkippedNonCallback = 0 }
+        return [pscustomobject]@{ Ok = $true; Reason = ''; Items = @(); SkippedNonCallback = 0; ReleaseStopUpdateId = [int64]-1 }
     }
     $items = New-Object System.Collections.Generic.List[object]
     $skippedNonCallback = 0
@@ -339,6 +359,19 @@ function Test-SelectedApprovalReceiveBatch {
             $skippedNonCallback++
             continue
         }
+        $releaseParsed = Parse-PublicationReleaseCallback -Data ([string]$cqProp.Value.data)
+        if ($releaseParsed.Ok) {
+            # DISPATCH-087: do not take a release callback into this batch.
+            # Offset stops at this update id. Execution-approval items already
+            # collected stay in front of it and keep their current handling.
+            return [pscustomobject]@{
+                Ok                  = $true
+                Reason              = ''
+                Items               = @($items.ToArray())
+                SkippedNonCallback  = $skippedNonCallback
+                ReleaseStopUpdateId = $uid
+            }
+        }
         $parsed = Parse-CallbackData -Data ([string]$cqProp.Value.data)
         if (-not $parsed.Ok) {
             return [pscustomobject]@{ Ok = $false; Reason = 'BATCH_MALFORMED_CALLBACK'; Items = @() }
@@ -360,7 +393,7 @@ function Test-SelectedApprovalReceiveBatch {
                 Token    = $parsed.Token
             })
     }
-    return [pscustomobject]@{ Ok = $true; Reason = ''; Items = @($items.ToArray()); SkippedNonCallback = $skippedNonCallback }
+    return [pscustomobject]@{ Ok = $true; Reason = ''; Items = @($items.ToArray()); SkippedNonCallback = $skippedNonCallback; ReleaseStopUpdateId = [int64]-1 }
 }
 
 function Invoke-SelectedApprovalReceiveBatch {
@@ -419,7 +452,8 @@ function Invoke-SelectedApprovalReceiveBatch {
     foreach ($item in @($batch2.Items)) {
         $handled = Process-CallbackUpdate -State $work -Update $item.Update `
             -ExpectedChatId $ExpectedChatId -AllowedUserId $AllowedUserId -Token $Token `
-            -DoAnswer:$DoAnswer -ResolveLiveSha $ResolveLiveSha
+            -DoAnswer:$DoAnswer -ResolveLiveSha $ResolveLiveSha `
+            -RepoRoot $RepoRoot -SelectedJobId $SelectedJobId
         if ($DoAnswer) { $apiCalls++ }
         if (-not $handled) {
             return [pscustomobject]@{
@@ -427,11 +461,18 @@ function Invoke-SelectedApprovalReceiveBatch {
             }
         }
     }
-    foreach ($u in @($Updates)) {
-        if ($null -eq $u -or $null -eq $u.update_id) { continue }
-        $uid = [int64]$u.update_id
-        if ($uid + 1 -gt [int64]$work.telegram_offset) {
-            $work.telegram_offset = $uid + 1
+    $stopId = [int64]$batch2.ReleaseStopUpdateId
+    if ($stopId -ge 0) {
+        # The release update stays queued. Do not move past it.
+        $work.telegram_offset = $stopId
+    }
+    else {
+        foreach ($u in @($Updates)) {
+            if ($null -eq $u -or $null -eq $u.update_id) { continue }
+            $uid = [int64]$u.update_id
+            if ($uid + 1 -gt [int64]$work.telegram_offset) {
+                $work.telegram_offset = $uid + 1
+            }
         }
     }
     Save-ApprovalState -Path $StatePath -State $work
@@ -1519,11 +1560,60 @@ function Process-CallbackUpdate {
         [bool]$DoAnswer,
         [scriptblock]$ResolveLiveSha,
         [string]$RepoRoot = '',
+        [string]$SelectedJobId = '',
         [switch]$BridgeDevEntryPublish
     )
+    Import-ResidentPublicationReleaseParser
     if ($null -eq $Update.callback_query) { return $false }
     $cq = $Update.callback_query
     $data = [string]$cq.data
+    $release = Parse-PublicationReleaseCallback -Data $data
+    if ($release.Ok) {
+        $chatIdRel = ''
+        if ($cq.message -and $cq.message.chat) { $chatIdRel = [string]$cq.message.chat.id }
+        $userIdRel = ''
+        if ($cq.from) { $userIdRel = [string]$cq.from.id }
+        $idRel = Test-TelegramIdentity -CallbackChatId $chatIdRel -CallbackUserId $userIdRel `
+            -ExpectedChatId $ExpectedChatId -AllowedUserId $AllowedUserId
+        if (-not $idRel.Ok) {
+            if (-not [string]::IsNullOrWhiteSpace($RepoRoot) -and
+                -not (Get-Command Find-PublicationReleaseOfferByToken -ErrorAction SilentlyContinue)) {
+                $commonRel = Join-Path $here 'GitHubResidentDispatchCommon.ps1'
+                if (Test-Path -LiteralPath $commonRel) { . $commonRel }
+            }
+            $jobRel = ''
+            if (-not [string]::IsNullOrWhiteSpace($RepoRoot) -and
+                (Get-Command Find-PublicationReleaseOfferByToken -ErrorAction SilentlyContinue)) {
+                $offerRel = Find-PublicationReleaseOfferByToken -RepoRoot $RepoRoot -Action $release.Action -Token $release.Token
+                if ($null -ne $offerRel) { $jobRel = [string]$offerRel.job_id }
+            }
+            Write-ResidentReleaseRefusal -RepoRoot $RepoRoot -JobId $jobRel -Action $release.Action -Reason $idRel.Reason
+            Write-ApprLine ("RELEASE_NOT_HONORED reason={0}" -f $idRel.Reason)
+            return $true
+        }
+        if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
+            Write-ApprLine 'RELEASE_NOT_HONORED reason=REPO_MISSING'
+            return $true
+        }
+        if (-not (Get-Command Invoke-PublicationReleaseFromTelegram -ErrorAction SilentlyContinue)) {
+            $finRel = Join-Path $here 'PipelineFinalizerCommon.ps1'
+            $pubRel = Join-Path $here 'PublicationDecisionCommon.ps1'
+            $dispRel = Join-Path $here 'GitHubResidentDispatchCommon.ps1'
+            if (Test-Path -LiteralPath $finRel) { . $finRel }
+            if (Test-Path -LiteralPath $pubRel) { . $pubRel }
+            if (Test-Path -LiteralPath $dispRel) { . $dispRel }
+        }
+        if (-not (Get-Command Invoke-PublicationReleaseFromTelegram -ErrorAction SilentlyContinue)) {
+            Write-ResidentReleaseRefusal -RepoRoot $RepoRoot -JobId '' -Action $release.Action -Reason 'HELPER_MISSING'
+            Write-ApprLine 'RELEASE_NOT_HONORED reason=HELPER_MISSING'
+            return $true
+        }
+        $relResult = Invoke-PublicationReleaseFromTelegram -RepoRoot $RepoRoot -Action $release.Action `
+            -Token $release.Token -SelectedJobId $SelectedJobId
+        Write-ApprLine ("RELEASE action={0} honored={1} reason={2} job_id={3}" -f `
+                $release.Action, [bool]$relResult.Honored, [string]$relResult.Reason, [string]$relResult.JobId)
+        return $true
+    }
     $parsed = Parse-CallbackData -Data $data
     $chatId = ''
     if ($cq.message -and $cq.message.chat) { $chatId = [string]$cq.message.chat.id }
@@ -1620,11 +1710,9 @@ function Process-CallbackUpdate {
     return $true
 }
 
-if ($FunctionsOnly) {
-    # Dot-source support: define Process-CallbackUpdate / Process-ApprovalDecision then return.
-    return
-}
-
+# DISPATCH-086: do not `return` here. A return in a dot-sourced script leaves the
+# caller's function, so the definitions above would not survive Import.
+if (-not $FunctionsOnly) {
 try {
     $repo = Get-RepoRoot -Hint $RepoRoot
     Write-ApprLine ("APPROVAL_RECV_REPO={0}" -f $repo)
@@ -1812,4 +1900,5 @@ catch {
 }
 finally {
     $botToken = $null
+}
 }

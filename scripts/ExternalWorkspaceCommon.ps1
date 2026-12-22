@@ -10,6 +10,10 @@
 #>
 
 Set-StrictMode -Version Latest
+$script:ExternalWorkspaceScriptDir = $PSScriptRoot
+if (-not (Get-Command Get-PipelineSwitchWorkspacesPath -ErrorAction SilentlyContinue)) {
+    . (Join-Path $PSScriptRoot 'PipelineSwitchCommon.ps1')
+}
 
 function Get-ExternalWorkspaceRegistrationPath([string]$RepoRoot) {
     return (Join-Path $RepoRoot '.pipeline-local\external-workspace.json')
@@ -60,7 +64,7 @@ function Get-ExternalWorkspaceValueList($Raw) {
     return ,([string[]]$list.ToArray())
 }
 
-function Read-ExternalWorkspaceRegistration {
+function Read-ExternalWorkspaceLegacyRegistration {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,
         [switch]$AllowMissingProtected
@@ -126,8 +130,81 @@ function Read-ExternalWorkspaceRegistration {
     }
     return [pscustomobject]@{
         Ok = $true; Reason = ''; Root = $rootFull
-        ProtectedFiles = [string[]]@($protected.ToArray()); Path = $path
+        ProtectedFiles = [string[]]@($protected.ToArray()); Path = $path; Name = ''
     }
+}
+
+function Initialize-ExternalWorkspaceSwitchApi {
+    if (-not (Get-Command Get-PipelineSwitchWorkspacesPath -ErrorAction SilentlyContinue)) {
+        throw 'PIPELINE_SWITCH_COMMON_NOT_LOADED'
+    }
+}
+
+function Read-ExternalWorkspaceRegistration {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [switch]$AllowMissingProtected,
+        [hashtable]$Map = $null,
+        [string]$PaperText = '',
+        [string]$SwitchHome = ''
+    )
+    if ($null -eq $Map -and -not [string]::IsNullOrWhiteSpace($PaperText)) {
+        $Map = Get-ExternalWorkspaceFrontMatter $PaperText
+    }
+    Initialize-ExternalWorkspaceSwitchApi
+    $wsPath = Get-PipelineSwitchWorkspacesPath -SwitchHome $SwitchHome
+    $entries = @()
+    $namedSource = $false
+    $sourcePath = $wsPath
+    if (Test-Path -LiteralPath $wsPath) {
+        $namedSource = $true
+        $read = Read-PipelineSwitchWorkspaces -SwitchHome $SwitchHome -AllowMissingProtected:$AllowMissingProtected
+        if (-not $read.Ok) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_INVALID'; Root = ''; ProtectedFiles = @(); Path = $wsPath; Name = '' }
+        }
+        $entries = @($read.Entries)
+    }
+    else {
+        $legacy = Read-ExternalWorkspaceLegacyRegistration -RepoRoot $RepoRoot -AllowMissingProtected:$AllowMissingProtected
+        if (-not $legacy.Ok) {
+            return [pscustomobject]@{ Ok = $false; Reason = [string]$legacy.Reason; Root = ''; ProtectedFiles = @(); Path = [string]$legacy.Path; Name = '' }
+        }
+        $entries = @([pscustomobject]@{
+                Name = ''; Root = [string]$legacy.Root; ProtectedFiles = [string[]]$legacy.ProtectedFiles; Path = [string]$legacy.Path
+            })
+        $sourcePath = [string]$legacy.Path
+    }
+    $wanted = ''
+    $hasName = $false
+    if ($null -ne $Map -and $Map.ContainsKey('external_workspace') -and -not [string]::IsNullOrWhiteSpace([string]$Map['external_workspace'])) {
+        $hasName = $true
+        $wanted = ([string]$Map['external_workspace']).Trim()
+    }
+    if ($hasName) {
+        if (-not $namedSource) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_UNKNOWN'; Root = ''; ProtectedFiles = @(); Path = $sourcePath; Name = '' }
+        }
+        $hit = $null
+        foreach ($row in @($entries)) {
+            if ([string]$row.Name.ToLowerInvariant() -eq $wanted.ToLowerInvariant()) { $hit = $row; break }
+        }
+        if ($null -eq $hit) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_UNKNOWN'; Root = ''; ProtectedFiles = @(); Path = $sourcePath; Name = '' }
+        }
+        return [pscustomobject]@{
+            Ok = $true; Reason = ''; Root = [string]$hit.Root; ProtectedFiles = [string[]]$hit.ProtectedFiles; Path = $sourcePath; Name = [string]$hit.Name
+        }
+    }
+    if (@($entries).Count -eq 1) {
+        $only = @($entries)[0]
+        return [pscustomobject]@{
+            Ok = $true; Reason = ''; Root = [string]$only.Root; ProtectedFiles = [string[]]$only.ProtectedFiles; Path = $sourcePath; Name = [string]$only.Name
+        }
+    }
+    if (@($entries).Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_NOT_REGISTERED'; Root = ''; ProtectedFiles = @(); Path = $sourcePath; Name = '' }
+    }
+    return [pscustomobject]@{ Ok = $false; Reason = 'EXTERNAL_WORKSPACE_AMBIGUOUS'; Root = ''; ProtectedFiles = @(); Path = $sourcePath; Name = '' }
 }
 
 function Get-ExternalWorkspaceFrontMatter([string]$Content) {
@@ -204,10 +281,13 @@ function Test-ExternalWorkspacePaper {
         $Registration = $null,
         [switch]$AllowExistingReport,
         # DISPATCH-060: script jobs start no agent session, so they name no adapter.
-        [switch]$ForScript
+        [switch]$ForScript,
+        [string]$SwitchHome = ''
     )
     if ($null -eq $Map) { $Map = Get-ExternalWorkspaceFrontMatter $PaperText }
-    if ($null -eq $Registration) { $Registration = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot }
+    if ($null -eq $Registration) {
+        $Registration = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -Map $Map -PaperText $PaperText -SwitchHome $SwitchHome
+    }
     if (-not [bool]$Registration.Ok) {
         return [pscustomobject]@{ Ok = $false; Reason = [string]$Registration.Reason; Eligible = $false }
     }
@@ -249,6 +329,14 @@ function Test-ExternalWorkspacePaper {
     $report = Test-ExternalWorkspaceReportToken -RepoRoot $RepoRoot -Paths $cloneParts -AllowExisting:$AllowExistingReport
     if (-not $report.Ok) {
         return [pscustomobject]@{ Ok = $false; Reason = [string]$report.Reason; Eligible = $false }
+    }
+    $wsName = ''
+    if ($null -ne $Registration -and $null -ne $Registration.PSObject.Properties['Name']) { $wsName = ([string]$Registration.Name).Trim() }
+    if (-not [string]::IsNullOrWhiteSpace($wsName)) {
+        $prefix = 'docs/reports/' + $wsName + '/'
+        if (-not ([string]$report.Path).StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'OP_ALLOW_PATH_INVALID'; Eligible = $false }
+        }
     }
     $extRaw = ''
     if ($Map.ContainsKey('external_allow_paths')) { $extRaw = [string]$Map['external_allow_paths'] }
@@ -312,27 +400,58 @@ function Test-ExternalWorkspaceGateHold {
     return [pscustomobject]@{ Applies = $true; Ok = [bool]$paper.Ok; Reason = [string]$paper.Reason }
 }
 
+function Get-ExternalPaperKey([string]$PaperText) {
+    # DISPATCH-089 Section C: first 8 lowercase hex characters of SHA-256 over the
+    # paper text the builder received, encoded as UTF-8 without BOM.
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($enc.GetBytes([string]$PaperText))
+        $hex = ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+        return $hex.Substring(0, 8)
+    }
+    finally { $sha.Dispose() }
+}
+
+function Build-ExternalApprovalSummaryText {
+    param($Registration, [bool]$PublicationAuto, [string]$PaperText)
+    $root = [string]$Registration.Root
+    $name = ''
+    if ($null -ne $Registration.PSObject.Properties['Name']) { $name = [string]$Registration.Name }
+    if ([string]::IsNullOrWhiteSpace($name)) { $line1 = ('Workspace: {0}' -f $root) }
+    else { $line1 = ('Workspace: {0} ({1})' -f $name, $root) }
+    $line2 = ('Key: {0}' -f (Get-ExternalPaperKey -PaperText $PaperText))
+    if ($PublicationAuto) { $line3 = 'Publication is automatic; this approval covers it.' }
+    else { $line3 = 'Results park for a local publish decision.' }
+    return ($line1 + "`n" + $line2 + "`n" + $line3)
+}
+
 function Build-ExternalWorkspaceApprovalSummary {
-    param([string]$RepoRoot, [string]$PaperText, [string]$JobId)
+    param([string]$RepoRoot, [string]$PaperText, [string]$JobId, [string]$SwitchHome = '')
     $map = Get-ExternalWorkspaceFrontMatter $PaperText
-    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot
+    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -Map $map -PaperText $PaperText -SwitchHome $SwitchHome
     if (-not $reg.Ok) { return [pscustomobject]@{ Ok = $false; Reason = [string]$reg.Reason; Summary = '' } }
     $paper = Test-ExternalWorkspacePaper -RepoRoot $RepoRoot -Map $map -Registration $reg
     if (-not $paper.Ok) { return [pscustomobject]@{ Ok = $false; Reason = [string]$paper.Reason; Summary = '' } }
-    $pubLine = 'Results park for a local publish decision.'
-    if ([bool]$paper.PublicationAuto) { $pubLine = 'Publication is automatic; this approval covers it.' }
-    if (-not [string]::IsNullOrWhiteSpace([string]$paper.IntakeModel)) { $pubLine = $pubLine + (' Model: {0}.' -f [string]$paper.IntakeModel) }
-    $summary = ('External workspace {0}? external_allow={1} report={2} root={3} protected={4}. {5}' -f `
-            $JobId, ([string[]]$paper.ExternalAllowPaths -join ','), [string]$paper.ReportRel, [string]$reg.Root, ([string[]]$reg.ProtectedFiles -join ','), $pubLine)
+    $summary = Build-ExternalApprovalSummaryText -Registration $reg -PublicationAuto:([bool]$paper.PublicationAuto) -PaperText $PaperText
     return [pscustomobject]@{ Ok = $true; Reason = ''; Summary = $summary }
 }
 
 function New-ExternalWorkspaceAgentPrompt {
-    param($Registration, [string]$ReportAbsolute, [string]$ReportRel, [string[]]$ExternalAllow)
+    param($Registration, [string]$ReportAbsolute, [string]$ReportRel, [string[]]$ExternalAllow, [string]$PaperText = '')
     $allow = (@($ExternalAllow) -join ', ')
     $protected = (@($Registration.ProtectedFiles) -join ', ')
     if ([string]::IsNullOrWhiteSpace($protected)) { $protected = '(none)' }
-    return (@'
+    $wsName = ''
+    $wsRoot = ''
+    if ($null -ne $Registration.PSObject.Properties['Name']) { $wsName = [string]$Registration.Name }
+    if ($null -ne $Registration.PSObject.Properties['Root']) { $wsRoot = [string]$Registration.Root }
+    $who = 'unnamed'
+    if (-not [string]::IsNullOrWhiteSpace($wsName)) { $who = $wsName }
+    $at = ''
+    if (-not [string]::IsNullOrWhiteSpace($wsRoot)) { $at = (' at {0}' -f $wsRoot) }
+    $place = ('Selected workspace: {0}{1}.' -f $who, $at)
+    $scaffold = ($place + "`n" + (@'
 Work only in the registered external workspace, which is the process working directory.
 Write only these paths relative to that root: {0}
 An existing file may be appended or edited. New files may be created only under a listed directory.
@@ -341,7 +460,11 @@ The report must list every external file created or changed, and must state the 
 Do not modify these protected files: {2}
 Include in your final message a JSON object with keys: status (SUCCEEDED|FAILED|BLOCKED), outcome_kind (completed_edit|noop|failed), summary (short), changed_paths (array containing only {3}), external_changed_paths (array of every external path created or changed, relative to the workspace root; an empty array when none), evidence_refs (array).
 Do not commit, push, or publish.
-'@ -f $allow, $ReportAbsolute, $protected, $ReportRel)
+'@ -f $allow, $ReportAbsolute, $protected, $ReportRel))
+    $body = [string]$PaperText
+    if ($body.Length -gt 8000) { $body = $body.Substring(0, 8000) }
+    $intro = 'The job paper follows and is the task to carry out. The bounds above are hard limits; conflicts are reported, not followed. Where the paper asks for something outside those bounds, stay inside the bounds and report the conflict in the outcome JSON.'
+    return ($scaffold + "`n" + $intro + "`n" + $body)
 }
 
 function Get-ExternalWorkspaceFileSha256([string]$Path) {
@@ -539,7 +662,7 @@ function Invoke-ExternalWorkspaceExecution {
     $full = Join-Path $RepoRoot (($live.Path -replace '/', '\'))
     $paperText = [System.IO.File]::ReadAllText($full)
     $map = Get-ExternalWorkspaceFrontMatter $paperText
-    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -AllowMissingProtected
+    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -Map $map -PaperText $paperText -AllowMissingProtected
     if (-not $reg.Ok) { return (& $fail ([string]$reg.Reason) '') }
     $paper = Test-ExternalWorkspacePaper -RepoRoot $RepoRoot -Map $map -Registration $reg
     if (-not $paper.Ok) { return (& $fail ([string]$paper.Reason) '') }
@@ -678,10 +801,15 @@ function Invoke-ExternalWorkspaceExecution {
     }
     $parkedAt = (Get-Date).ToString('o')
     try {
+        $delivFp = ''
+        if (Get-Command Get-JobPostApprovalDeliverableFingerprint -ErrorAction SilentlyContinue) {
+            $delivFp = Get-JobPostApprovalDeliverableFingerprint -RepoRoot $RepoRoot -Paths @($reportRel) -ReadyRel $readyRel
+        }
         [void](Save-JobPostApprovalContinuationPatch -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec -Patch @{
                 lifecycle = 'AWAITING_PUBLICATION_DECISION'
                 post_approval_report_rel = $readyRel
                 post_approval_ready_fingerprint = [string]$handoff.Fingerprint
+                post_approval_deliverable_fingerprint = $delivFp
                 post_approval_publication_reason = [string]$handoff.PublicationReason
                 post_approval_parked_at = $parkedAt
                 changed_paths = @($reportRel)
@@ -758,7 +886,7 @@ function Test-ExternalWorkspacePublicationPreconditions {
     }
     $paperText = [System.IO.File]::ReadAllText((Join-Path $RepoRoot (($live.Path -replace '/', '\'))))
     $map = Get-ExternalWorkspaceFrontMatter $paperText
-    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot
+    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -Map $map -PaperText $paperText
     if (-not $reg.Ok) { return (& $fail ([string]$reg.Reason)) }
     $isScript = ($map.ContainsKey('type') -and [string]$map['type'] -eq 'external_script_poc')
     $paper = Test-ExternalWorkspacePaper -RepoRoot $RepoRoot -Map $map -Registration $reg -AllowExistingReport -ForScript:$isScript
@@ -798,7 +926,17 @@ function Test-ExternalWorkspacePublicationPreconditions {
                 -ExpectedBaseSha $baseSha -TipSha $tipSha -CanonicalTipSha $tipSha
         }
         $accepted = ($null -ne $drift -and [bool]$drift.Ok -and [bool]$drift.Accepted)
-        if (-not $accepted) { return (& $fail 'BASE_SHA_DRIFT') }
+        if (-not $accepted) {
+            $paths = @()
+            if ($null -ne $drift -and $null -ne $drift.PSObject.Properties['NonBenignPaths']) {
+                $paths = @($drift.NonBenignPaths)
+            }
+            return [pscustomobject]@{
+                Ok = $false; Reason = 'BASE_SHA_DRIFT'; LiveSha = ''; AllowPaths = @(); ExpectedBaseSha = ''
+                CanonicalTip = ''; ChangedPaths = @(); ApprovalUsed = $false; Lifecycle = ''
+                NonBenignPaths = @($paths)
+            }
+        }
     }
     $life = [string](Get-JobIntakeRecProp $Rec 'lifecycle')
     return [pscustomobject]@{
@@ -857,7 +995,8 @@ function Test-ExternalScriptPaper {
         [hashtable]$Map = $null,
         [string]$PaperText = '',
         $Registration = $null,
-        [switch]$AllowExistingReport
+        [switch]$AllowExistingReport,
+        [string]$SwitchHome = ''
     )
     $bad = { param([string]$Reason) return [pscustomobject]@{ Ok = $false; Reason = $Reason; Eligible = $false } }
     if (-not (Get-Command Test-FixedOperationForbiddenKey -ErrorAction SilentlyContinue) -or -not (Get-Command Get-FixedOperationScriptRunner -ErrorAction SilentlyContinue)) {
@@ -870,8 +1009,10 @@ function Test-ExternalScriptPaper {
             return (& $bad 'SCRIPT_FIELD_FORBIDDEN')
         }
     }
-    if ($null -eq $Registration) { $Registration = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot }
-    $base = Test-ExternalWorkspacePaper -RepoRoot $RepoRoot -Map $Map -Registration $Registration -AllowExistingReport:$AllowExistingReport -ForScript
+    if ($null -eq $Registration) {
+        $Registration = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -Map $Map -PaperText $PaperText -SwitchHome $SwitchHome
+    }
+    $base = Test-ExternalWorkspacePaper -RepoRoot $RepoRoot -Map $Map -Registration $Registration -AllowExistingReport:$AllowExistingReport -ForScript -SwitchHome $SwitchHome
     if (-not $base.Ok) { return $base }
     $relRaw = ''
     if ($Map.ContainsKey('script_rel_path')) { $relRaw = [string]$Map['script_rel_path'] }
@@ -920,28 +1061,13 @@ function Test-ExternalScriptIntake {
 }
 
 function Build-ExternalScriptApprovalSummary {
-    param([string]$RepoRoot, [string]$PaperText, [string]$JobId)
+    param([string]$RepoRoot, [string]$PaperText, [string]$JobId, [string]$SwitchHome = '')
     $map = Get-ExternalWorkspaceFrontMatter $PaperText
-    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot
+    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -Map $map -PaperText $PaperText -SwitchHome $SwitchHome
     if (-not $reg.Ok) { return [pscustomobject]@{ Ok = $false; Reason = [string]$reg.Reason; Summary = '' } }
     $paper = Test-ExternalScriptPaper -RepoRoot $RepoRoot -Map $map -Registration $reg
     if (-not $paper.Ok) { return [pscustomobject]@{ Ok = $false; Reason = [string]$paper.Reason; Summary = '' } }
-    $argsShown = [string]$paper.ArgsRaw
-    if ($argsShown.Length -gt 400) { $argsShown = $argsShown.Substring(0, 400) + [string][char]0x2026 }
-    $protected = ([string[]]$reg.ProtectedFiles -join ', ')
-    if ([string]::IsNullOrWhiteSpace($protected)) { $protected = '(none)' }
-    $summary = @(
-        ('Run script job {0} now? No agent session is started.' -f $JobId),
-        ('script: {0}' -f [string]$paper.ScriptRel),
-        ('sha256: {0}' -f ([string]$paper.ScriptSha256).Substring(0, 8)),
-        ('timeout: {0}s' -f [int]$paper.TimeoutSec),
-        ('writes: {0}' -f ([string[]]$paper.ExternalAllowPaths -join ', ')),
-        ('args: {0}' -f $argsShown),
-        ('report: {0}' -f [string]$paper.ReportRel),
-        ('root: {0}' -f [string]$reg.Root),
-        ('protected: {0}' -f $protected),
-        $(if ([bool]$paper.PublicationAuto) { 'Publication is automatic; this approval covers it.' } else { 'Results park for a local publish decision.' })
-    ) -join "`n"
+    $summary = Build-ExternalApprovalSummaryText -Registration $reg -PublicationAuto:([bool]$paper.PublicationAuto) -PaperText $PaperText
     return [pscustomobject]@{ Ok = $true; Reason = ''; Summary = $summary }
 }
 
@@ -1223,7 +1349,7 @@ function Invoke-ExternalScriptTypedRun {
     $paperText = [System.IO.File]::ReadAllText((Join-Path $RepoRoot (($live.Path -replace '/', '\'))))
     $map = Get-ExternalWorkspaceFrontMatter $paperText
     if (-not $map.ContainsKey('type') -or [string]$map['type'] -ne 'external_script_poc') { return (& $rej 'SCRIPT_JOB_TYPE_MISMATCH') }
-    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -AllowMissingProtected
+    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -Map $map -PaperText $paperText -AllowMissingProtected
     if (-not $reg.Ok) { return (& $rej ([string]$reg.Reason)) }
     $paper = Test-ExternalScriptPaper -RepoRoot $RepoRoot -Map $map -Registration $reg
     if (-not $paper.Ok) { return (& $rej ([string]$paper.Reason)) }
@@ -1386,7 +1512,7 @@ function Get-DeclaredInputPaperCheck {
         $checked = 0
         $missing = New-Object System.Collections.Generic.List[string]
         $reg = $null
-        try { $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -AllowMissingProtected } catch { $reg = $null }
+        try { $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -Map $map -AllowMissingProtected } catch { $reg = $null }
         if ($null -ne $reg -and [bool]$reg.Ok -and $map.ContainsKey('external_allow_paths')) {
             $raw = [string]$map['external_allow_paths']
             $parts = @()
@@ -1504,7 +1630,7 @@ function Invoke-ExternalScriptExecution {
     if (-not $live.Ok) { return (& $fail ([string]$live.Reason) '') }
     $paperText = [System.IO.File]::ReadAllText((Join-Path $RepoRoot (($live.Path -replace '/', '\'))))
     $map = Get-ExternalWorkspaceFrontMatter $paperText
-    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -AllowMissingProtected
+    $reg = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -Map $map -PaperText $paperText -AllowMissingProtected
     if (-not $reg.Ok) { return (& $fail ([string]$reg.Reason) '') }
     $paper = Test-ExternalScriptPaper -RepoRoot $RepoRoot -Map $map -Registration $reg
     if (-not $paper.Ok) { return (& $fail ([string]$paper.Reason) '') }
@@ -1655,10 +1781,15 @@ function Invoke-ExternalScriptExecution {
         Remove-Item -LiteralPath ([string]$handoff.ReportPath) -Force -ErrorAction SilentlyContinue
         return (& $fail 'SCOPE_VIOLATION' $reportRel)
     }
+    $delivFp = ''
+    if (Get-Command Get-JobPostApprovalDeliverableFingerprint -ErrorAction SilentlyContinue) {
+        $delivFp = Get-JobPostApprovalDeliverableFingerprint -RepoRoot $RepoRoot -Paths @($reportRel) -ReadyRel $readyRel
+    }
     $patch = @{
         lifecycle = 'AWAITING_PUBLICATION_DECISION'
         post_approval_report_rel = $readyRel
         post_approval_ready_fingerprint = [string]$handoff.Fingerprint
+        post_approval_deliverable_fingerprint = $delivFp
         post_approval_publication_reason = [string]$handoff.PublicationReason
         post_approval_parked_at = (Get-Date).ToString('o')
         changed_paths = @($reportRel)

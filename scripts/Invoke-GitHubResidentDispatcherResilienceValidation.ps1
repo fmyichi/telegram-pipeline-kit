@@ -575,7 +575,14 @@ try {
         '}',
         '$note = ''Start-GitHubResidentDispatcher.ps1 '' + $RepoRoot',
         '$arg = ''-NoProfile -Command "Start-Sleep -Seconds 40 # '' + $note + ''"''',
-        'Start-Process -FilePath ''C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'' -ArgumentList $arg -WindowStyle Hidden | Out-Null',
+        '$child = Start-Process -FilePath ''C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'' -ArgumentList $arg -WindowStyle Hidden -PassThru',
+        '$dir = Join-Path $RepoRoot ''.pipeline-local\github-resident-dispatch''',
+        'if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }',
+        '$lock = "pid=$($child.Id)`r`nstarted_at=$([datetime]::UtcNow.ToString(''o''))`r`nhost=$($env:COMPUTERNAME)`r`ncomponent=github-resident-dispatch`r`n"',
+        '[System.IO.File]::WriteAllText((Join-Path $dir ''resident.lock''), $lock)',
+        '$stamp = [datetime]::UtcNow.ToString(''o'')',
+        '$state = ''{"shutdown":false,"status":"ACTIVE","reason":"SYNC_OK","updated_at":"'' + $stamp + ''"}''',
+        '[System.IO.File]::WriteAllText((Join-Path $dir ''state.json''), $state)',
         'exit 0'
     ) -join "`n"
     $fxOk = New-ResFixture -Main $main

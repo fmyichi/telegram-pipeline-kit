@@ -100,17 +100,217 @@ function Clear-JobPostApprovalDriftFamilyStickyBlock {
     <#
       Finding 1b option (b): if sticky block reason is solely the drift family, clear it
       so preconditions re-run on the already-recorded approval (no second Telegram approve).
+      DISPATCH-082: once the finalization-wait bound has been reached, the Blocked
+      state stays. Publish rebase is the exit.
     #>
     param([string]$RepoRoot, [string]$JobId, $Rec)
     $blocked = Test-JobPostApprovalBool (Get-JobIntakeRecProp $Rec 'post_approval_blocked')
     if (-not $blocked) { return $Rec }
     $br = [string](Get-JobIntakeRecProp $Rec 'post_approval_block_reason')
     if (-not (Test-JobPostApprovalDriftFamilyBlockReason -Reason $br)) { return $Rec }
+    if (Test-JobPostApprovalBool (Get-JobIntakeRecProp $Rec 'finalization_wait_bounded')) { return $Rec }
     [void](Save-JobPostApprovalContinuationPatch -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec -Patch @{
             post_approval_blocked      = $false
             post_approval_block_reason = ''
         })
     return (Read-JobIntakeJobRecord -RepoRoot $RepoRoot -JobId $JobId)
+}
+
+# DISPATCH-082. Owner approved 5 consecutive waiting cycles, the same count as
+# the resident loop's only consecutive-cycle ceiling ($cycleErrorLimit).
+$script:FinalizationWaitCycleBound = 5
+
+function Get-JobPostApprovalFinalizationWaitCount($Rec) {
+    $raw = Get-JobIntakeRecProp $Rec 'finalization_wait_count'
+    if ($null -eq $raw -or [string]::IsNullOrWhiteSpace([string]$raw)) { return 0 }
+    $n = 0
+    if (-not [int]::TryParse([string]$raw, [ref]$n)) { return 0 }
+    if ($n -lt 0) { return 0 }
+    return $n
+}
+
+function Get-JobPostApprovalFinalizationWaitPaths {
+    param([string[]]$Paths = @())
+    $sorted = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    foreach ($p in @($Paths)) {
+        $n = ([string]$p -replace '\\', '/').Trim()
+        if ([string]::IsNullOrWhiteSpace($n)) { continue }
+        $k = $n.ToLowerInvariant()
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        [void]$sorted.Add($n)
+    }
+    return @($sorted.ToArray() | Sort-Object)
+}
+
+function Get-JobPostApprovalFinalizationWaitFingerprint {
+    param(
+        [Parameter(Mandatory = $true)][string]$JobId,
+        [Parameter(Mandatory = $true)][string]$Reason,
+        [string[]]$Paths = @()
+    )
+    $names = @(Get-JobPostApprovalFinalizationWaitPaths -Paths $Paths)
+    $payload = ($JobId + '|' + $Reason + '|' + ($names -join ';'))
+    if (Get-Command Get-FinalizerSha256HexFromText -ErrorAction SilentlyContinue) {
+        return (Get-FinalizerSha256HexFromText $payload)
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = (New-Object System.Text.UTF8Encoding $false).GetBytes($payload)
+        $hash = $sha.ComputeHash($bytes)
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($b in $hash) { [void]$sb.AppendFormat('{0:x2}', $b) }
+        return $sb.ToString()
+    }
+    finally { $sha.Dispose() }
+}
+
+function Get-JobPostApprovalFinalizationWaitNotifyPath {
+    param([string]$RepoRoot, [string]$JobId)
+    $safe = ($JobId -replace '[^A-Za-z0-9._-]', '_')
+    $dir = Join-Path $RepoRoot '.pipeline-local\github-resident-dispatch'
+    if (Get-Command Get-GitHubResidentDispatchDir -ErrorAction SilentlyContinue) {
+        $dir = Get-GitHubResidentDispatchDir -RepoRoot $RepoRoot
+    }
+    elseif (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    return (Join-Path $dir ('finalization-wait-notify-' + $safe + '.json'))
+}
+
+function Send-JobPostApprovalFinalizationWaitNotice {
+    <#
+      DISPATCH-082: one Blocked notice per wait episode. Fingerprint is
+      job id + reason + sorted path names, stored on disk so a restart
+      does not send the same episode again. A changed path set is a new episode.
+    #>
+    param(
+        [string]$RepoRoot,
+        [string]$JobId,
+        [string]$Reason,
+        [string[]]$Paths = @()
+    )
+    $names = @(Get-JobPostApprovalFinalizationWaitPaths -Paths $Paths)
+    $fp = Get-JobPostApprovalFinalizationWaitFingerprint -JobId $JobId -Reason $Reason -Paths $names
+    $notifyPath = Get-JobPostApprovalFinalizationWaitNotifyPath -RepoRoot $RepoRoot -JobId $JobId
+    $prevFp = ''
+    if (Test-Path -LiteralPath $notifyPath) {
+        try {
+            $prev = Get-Content -LiteralPath $notifyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -ne $prev.PSObject.Properties['fingerprint']) { $prevFp = [string]$prev.fingerprint }
+        }
+        catch { $prevFp = '' }
+    }
+    if ($prevFp -eq $fp) {
+        return [pscustomobject]@{ Ok = $true; Reason = 'NOTIFY_SKIPPED_SAME_FINGERPRINT'; Fingerprint = $fp; Sent = $false }
+    }
+    $detail = $Reason
+    if ($Reason -eq 'BASE_SHA_DRIFT' -and @($names).Count -gt 0) {
+        $detail = ('BASE_SHA_DRIFT ' + ($names -join ', '))
+    }
+    $captureDir = Split-Path -Parent $notifyPath
+    if (-not (Test-Path -LiteralPath $captureDir)) {
+        New-Item -ItemType Directory -Force -Path $captureDir | Out-Null
+    }
+    $capture = Join-Path $captureDir ('BLOCKED-' + $JobId + '.json')
+    $sent = $false
+    $sendReason = 'SKIPPED_NO_SENDER'
+    if (Get-Command Invoke-JobIntakeLifecycleNotify -ErrorAction SilentlyContinue) {
+        $prevCap = $script:JobIntakeNotifyCaptureDir
+        $prevDry = $script:JobIntakeNotifyDryRun
+        try {
+            $script:JobIntakeNotifyCaptureDir = $captureDir
+            if ($script:GitHubResidentDispatchLifecycleNotifyDryRun -eq $true) { $script:JobIntakeNotifyDryRun = $true }
+            if ([string]$env:RESIDENT_DISPATCH_LIFECYCLE_NOTIFY_DRY_RUN -eq '1') { $script:JobIntakeNotifyDryRun = $true }
+            $note = Invoke-JobIntakeLifecycleNotify -RepoRoot $RepoRoot -JobId $JobId -Kind 'BLOCKED' `
+                -Stage 'finalization' -Detail $detail
+            if ([bool]$note.Ok) {
+                $sent = $true
+                $sendReason = $(if ($script:JobIntakeNotifyDryRun) { 'DRY_RUN_CAPTURED' } else { 'SENT' })
+            }
+            else {
+                $sendReason = [string]$note.Reason
+            }
+        }
+        finally {
+            $script:JobIntakeNotifyCaptureDir = $prevCap
+            $script:JobIntakeNotifyDryRun = $prevDry
+        }
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $rec = [ordered]@{
+        fingerprint = $fp
+        job_id      = $JobId
+        reason      = $Reason
+        paths       = @($names)
+        notified_at = (Get-Date).ToUniversalTime().ToString('o')
+        send_reason = $sendReason
+        capture     = $capture
+    }
+    [System.IO.File]::WriteAllText($notifyPath, (($rec | ConvertTo-Json -Depth 5) + "`n"), $utf8)
+    $fp8 = $fp.Substring(0, [Math]::Min(8, $fp.Length))
+    $line = ('FINALIZATION_WAIT_NOTIFY job={0} reason={1} send={2} fp={3}' -f $JobId, $Reason, $sendReason, $fp8)
+    Write-Host $line
+    if (Get-Command Write-GitHubResidentDispatchLog -ErrorAction SilentlyContinue) {
+        Write-GitHubResidentDispatchLog -RepoRoot $RepoRoot -Message $line
+    }
+    return [pscustomobject]@{
+        Ok = $true; Reason = $sendReason; Fingerprint = $fp; Sent = $sent; CapturePath = $capture
+    }
+}
+
+function Complete-JobPostApprovalFinalizationWait {
+    <#
+      DISPATCH-082: a finalization wait counts consecutive cycles. The same
+      reason and path set increment; a changed path set starts a new episode.
+      At the bound the job becomes Blocked and one notice is sent.
+    #>
+    param(
+        [string]$RepoRoot,
+        [string]$JobId,
+        $Rec,
+        [string]$Reason,
+        [string[]]$Paths = @()
+    )
+    $names = @(Get-JobPostApprovalFinalizationWaitPaths -Paths $Paths)
+    $fp = Get-JobPostApprovalFinalizationWaitFingerprint -JobId $JobId -Reason $Reason -Paths $names
+    $prevFp = [string](Get-JobIntakeRecProp $Rec 'finalization_wait_fingerprint')
+    $count = 1
+    if ($prevFp -eq $fp) {
+        $count = (Get-JobPostApprovalFinalizationWaitCount $Rec) + 1
+    }
+    $bound = [int]$script:FinalizationWaitCycleBound
+    if ($bound -lt 1) { $bound = 5 }
+    if ($count -ge $bound) {
+        [void](Save-JobPostApprovalContinuationPatch -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec -Patch @{
+                post_approval_blocked           = $true
+                post_approval_block_reason      = $Reason
+                finalization_wait_count         = $count
+                finalization_wait_fingerprint   = $fp
+                finalization_wait_bounded       = $true
+            })
+        [void](Send-JobPostApprovalFinalizationWaitNotice -RepoRoot $RepoRoot -JobId $JobId -Reason $Reason -Paths $names)
+        return [pscustomobject]@{
+            Status = 'BLOCKED'; Reason = $Reason; JobId = $JobId
+            Claimed = $true; ActionTaken = $true; RunnerStarted = $false
+        }
+    }
+    [void](Save-JobPostApprovalContinuationPatch -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec -Patch @{
+            finalization_wait_count       = $count
+            finalization_wait_fingerprint = $fp
+            finalization_wait_bounded     = $false
+        })
+    return [pscustomobject]@{
+        Status = 'WAITING'; Reason = $Reason; JobId = $JobId
+        Claimed = $false; ActionTaken = $false; RunnerStarted = $false
+    }
+}
+
+function Get-JobPostApprovalDeliverableFingerprint {
+    param([string]$RepoRoot, [string[]]$Paths, [string]$ReadyRel)
+    if (-not (Get-Command Get-FinalizerDeliverableFingerprint -ErrorAction SilentlyContinue)) { return '' }
+    return [string](Get-FinalizerDeliverableFingerprint -RepoRoot $RepoRoot -Paths $Paths -ExcludeRel $ReadyRel)
 }
 
 function Clear-JobPostApprovalStaleRunnerStickyBlock {
@@ -560,9 +760,14 @@ function Test-JobPostApprovalPreconditions {
         }
         $accepted = ($null -ne $drift -and [bool]$drift.Ok -and [bool]$drift.Accepted)
         if (-not $accepted) {
+            $paths = @()
+            if ($null -ne $drift -and $null -ne $drift.PSObject.Properties['NonBenignPaths']) {
+                $paths = @($drift.NonBenignPaths)
+            }
             return [pscustomobject]@{
                 Ok = $false; Reason = 'BASE_SHA_DRIFT'
                 ExpectedBase = $expectedBase; CanonicalTip = [string]$canon.Sha
+                NonBenignPaths = @($paths)
             }
         }
     }
@@ -822,6 +1027,14 @@ function Test-JobPostApprovalRunnerGate {
     if ($ss -in @('FINALIZED', 'ALREADY_FINALIZED')) {
         return [pscustomobject]@{ Ok = $true; Reason = 'OTHER_TERMINAL'; NeedIdle = $true; State = $st }
     }
+    # DISPATCH-084: a terminal, unselected predecessor is archived like Reset, then the gate is clear.
+    if (Get-Command Clear-StaleReadyRunnerStateIfOtherJobTerminal -ErrorAction SilentlyContinue) {
+        $cleared = Clear-StaleReadyRunnerStateIfOtherJobTerminal -RepoRoot $RepoRoot
+        if ([bool]$cleared.Archived) {
+            $st2 = Read-ReadyRunnerState -Path $statePath
+            return [pscustomobject]@{ Ok = $true; Reason = 'OTHER_JOB_ARCHIVED'; NeedIdle = $false; State = $st2 }
+        }
+    }
     return [pscustomobject]@{
         Ok = $false; Reason = 'STALE_RUNNER_STATE_OTHER_JOB_NON_TERMINAL'
         NeedIdle = $false; State = $st; StateJob = $sj; StateStatus = $ss
@@ -908,6 +1121,13 @@ function Invoke-JobPostApprovalReadyRunner {
     if ($applyText -match '(?m)^REASON=(.+)$') { $applyReason = $Matches[1].Trim() }
     $commit = ''
     if ($applyText -match '(?m)^COMMIT=([a-fA-F0-9]{7,40})\s*$') { $commit = $Matches[1].Trim() }
+    $named = New-Object System.Collections.Generic.List[string]
+    if ($applyText -match '(?m)^NONBENIGN_PATHS=(.*)$') {
+        foreach ($part in @($Matches[1].Split(','))) {
+            $token = ([string]$part).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($token)) { [void]$named.Add($token) }
+        }
+    }
     $ok = ($applyCode -eq 0 -and $applyResult -in @('FINALIZED', 'ALREADY_FINALIZED'))
     return [pscustomobject]@{
         Ok = $ok
@@ -917,6 +1137,7 @@ function Invoke-JobPostApprovalReadyRunner {
         Output = ($dryText + "`n" + $applyText)
         DryOk = $true
         ApplyInvoked = $true
+        NonBenignPaths = @($named.ToArray())
     }
 }
 
@@ -1073,10 +1294,10 @@ function Invoke-JobPostApprovalContinuationForJob {
             }
             if (-not $pre.Ok) {
                 if (Test-JobPostApprovalDriftFamilyBlockReason -Reason ([string]$pre.Reason)) {
-                    return [pscustomobject]@{
-                        Status = 'WAITING'; Reason = [string]$pre.Reason; JobId = $JobId
-                        Claimed = $false; ActionTaken = $false; RunnerStarted = $false
-                    }
+                    $waitPaths = @()
+                    if ($null -ne $pre.PSObject.Properties['NonBenignPaths']) { $waitPaths = @($pre.NonBenignPaths) }
+                    return (Complete-JobPostApprovalFinalizationWait -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec `
+                            -Reason ([string]$pre.Reason) -Paths $waitPaths)
                 }
                 [void](Save-JobPostApprovalContinuationPatch -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec -Patch @{
                         post_approval_blocked      = $true
@@ -1100,10 +1321,10 @@ function Invoke-JobPostApprovalContinuationForJob {
             }
             # Drift family: wait and re-evaluate (do not sticky-block; Finding 1b).
             if (Test-JobPostApprovalDriftFamilyBlockReason -Reason ([string]$pre.Reason)) {
-                return [pscustomobject]@{
-                    Status = 'WAITING'; Reason = [string]$pre.Reason; JobId = $JobId
-                    Claimed = $false; ActionTaken = $false; RunnerStarted = $false
-                }
+                $waitPaths = @()
+                if ($null -ne $pre.PSObject.Properties['NonBenignPaths']) { $waitPaths = @($pre.NonBenignPaths) }
+                return (Complete-JobPostApprovalFinalizationWait -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec `
+                        -Reason ([string]$pre.Reason) -Paths $waitPaths)
             }
             if ($pre.Reason -in @(
                     'JOB_HASH_MISMATCH', 'INTAKE_HASH_MISMATCH', 'APPROVAL_REJECTED',
@@ -1127,6 +1348,17 @@ function Invoke-JobPostApprovalContinuationForJob {
                 Claimed = $false; ActionTaken = $false; RunnerStarted = $false
             }
         }
+        }
+
+        # DISPATCH-082: a cleared wait starts the next episode at zero.
+        if ((Get-JobPostApprovalFinalizationWaitCount $Rec) -gt 0 -or
+            -not [string]::IsNullOrWhiteSpace([string](Get-JobIntakeRecProp $Rec 'finalization_wait_fingerprint'))) {
+            [void](Save-JobPostApprovalContinuationPatch -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec -Patch @{
+                    finalization_wait_count       = 0
+                    finalization_wait_fingerprint = ''
+                    finalization_wait_bounded     = $false
+                })
+            $Rec = Read-JobIntakeJobRecord -RepoRoot $RepoRoot -JobId $JobId
         }
 
         # Advance AWAITING_APPROVAL → APPROVED only after full preconditions (not used=true alone).
@@ -1236,10 +1468,13 @@ function Invoke-JobPostApprovalContinuationForJob {
             if ($changed) {
                 $parkedAt = [string](Get-JobIntakeRecProp $Rec 'post_approval_parked_at')
                 if ([string]::IsNullOrWhiteSpace($parkedAt)) { $parkedAt = (Get-Date).ToString('o') }
+                $delivFp = Get-JobPostApprovalDeliverableFingerprint -RepoRoot $RepoRoot `
+                    -Paths @($allowForTree) -ReadyRel ([string]$ready.ReportRel)
                 [void](Save-JobPostApprovalContinuationPatch -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec -Patch @{
                         lifecycle                        = 'AWAITING_PUBLICATION_DECISION'
                         post_approval_report_rel         = [string]$ready.ReportRel
                         post_approval_ready_fingerprint  = [string]$pub.Fingerprint
+                        post_approval_deliverable_fingerprint = $delivFp
                         post_approval_publication_reason = [string]$pub.Reason
                         post_approval_parked_at          = $parkedAt
                     })
@@ -1297,6 +1532,24 @@ function Invoke-JobPostApprovalContinuationForJob {
             })
 
         if (-not [bool]$run.Ok) {
+            if (Test-JobPostApprovalDriftFamilyBlockReason -Reason ([string]$run.Reason)) {
+                $waitList = New-Object System.Collections.Generic.List[string]
+                if ($null -ne $run.PSObject.Properties['NonBenignPaths'] -and $null -ne $run.NonBenignPaths) {
+                    $rawPaths = $run.NonBenignPaths
+                    if ($rawPaths -is [string]) {
+                        if (-not [string]::IsNullOrWhiteSpace($rawPaths)) { [void]$waitList.Add($rawPaths) }
+                    }
+                    else {
+                        foreach ($rawPath in $rawPaths) {
+                            $token = [string]$rawPath
+                            if (-not [string]::IsNullOrWhiteSpace($token)) { [void]$waitList.Add($token) }
+                        }
+                    }
+                }
+                return (Complete-JobPostApprovalFinalizationWait -RepoRoot $RepoRoot -JobId $JobId `
+                        -Rec (Read-JobIntakeJobRecord -RepoRoot $RepoRoot -JobId $JobId) `
+                        -Reason ([string]$run.Reason) -Paths $waitList)
+            }
             [void](Save-JobPostApprovalContinuationPatch -RepoRoot $RepoRoot -JobId $JobId `
                     -Rec (Read-JobIntakeJobRecord -RepoRoot $RepoRoot -JobId $JobId) -Patch @{
                     post_approval_blocked      = $true
@@ -1561,7 +1814,7 @@ function Send-FixedOperationParkNotice {
         try {
             $held = Get-JobPostApprovalPaperPublication -RepoRoot $RepoRoot -JobId $JobId
             if ([string]$held.State -eq 'hold') {
-                $parkDetail = 'Work finished; results parked by the paper (publication: hold). Next: local publish or discard.'
+                $parkDetail = 'Work finished; results parked by the paper (publication: hold).'
             }
         }
         catch { }
@@ -1572,6 +1825,9 @@ function Send-FixedOperationParkNotice {
                     -JobId $JobId -Detail $parkDetail `
                     -CaptureName ('park-notice-{0}.capture.json' -f $JobId) `
                     -LogTag 'PARK_NOTICE')
+            if (-not $Auto -and (Get-Command Send-PublicationReleaseOffer -ErrorAction SilentlyContinue)) {
+                [void](Send-PublicationReleaseOffer -RepoRoot $RepoRoot -JobId $JobId)
+            }
         }
         elseif (Get-Command Invoke-JobIntakeLifecycleNotify -ErrorAction SilentlyContinue) {
             $prevCap = $script:JobIntakeNotifyCaptureDir
@@ -1829,7 +2085,17 @@ function Test-FixedOperationPublicationPreconditions {
                 -ExpectedBaseSha $baseSha -TipSha $tipSha -CanonicalTipSha $tipSha
         }
         $accepted = ($null -ne $drift -and [bool]$drift.Ok -and [bool]$drift.Accepted)
-        if (-not $accepted) { return (& $fail 'BASE_SHA_DRIFT') }
+        if (-not $accepted) {
+            $paths = @()
+            if ($null -ne $drift -and $null -ne $drift.PSObject.Properties['NonBenignPaths']) {
+                $paths = @($drift.NonBenignPaths)
+            }
+            return [pscustomobject]@{
+                Ok = $false; Reason = 'BASE_SHA_DRIFT'; LiveSha = ''; AllowPaths = @(); ExpectedBaseSha = ''
+                CanonicalTip = ''; ChangedPaths = @(); ApprovalUsed = $false; Lifecycle = ''
+                NonBenignPaths = @($paths)
+            }
+        }
     }
     $life = [string](Get-JobIntakeRecProp $Rec 'lifecycle')
     return [pscustomobject]@{
@@ -1983,11 +2249,13 @@ function Invoke-FixedOperationParkCompletion {
         return $Rec
     }
     $parkedAt = [string](Get-JobIntakeRecProp $Rec 'post_approval_parked_at')
+    $delivFp = Get-JobPostApprovalDeliverableFingerprint -RepoRoot $RepoRoot -Paths @($paths) -ReadyRel ([string]$handoff.ReportRel)
     try {
         [void](Save-JobPostApprovalContinuationPatch -RepoRoot $RepoRoot -JobId $JobId -Rec $Rec -Patch @{
                 lifecycle                        = 'AWAITING_PUBLICATION_DECISION'
                 post_approval_report_rel         = [string]$handoff.ReportRel
                 post_approval_ready_fingerprint  = [string]$handoff.Fingerprint
+                post_approval_deliverable_fingerprint = $delivFp
                 post_approval_publication_reason = [string]$handoff.PublicationReason
                 post_approval_parked_at          = $parkedAt
             })
@@ -2204,10 +2472,12 @@ function Invoke-FixedOperationPostApproval {
         return (& $fail 'OP_CHANGED_PATHS' '')
     }
     $parkedAt = (Get-Date).ToString('o')
+    $delivFp = Get-JobPostApprovalDeliverableFingerprint -RepoRoot $RepoRoot -Paths @($reportRel) -ReadyRel ([string]$handoff.ReportRel)
     $parkPatch = @{
         lifecycle                        = 'AWAITING_PUBLICATION_DECISION'
         post_approval_report_rel         = [string]$handoff.ReportRel
         post_approval_ready_fingerprint  = [string]$handoff.Fingerprint
+        post_approval_deliverable_fingerprint = $delivFp
         post_approval_publication_reason = [string]$handoff.PublicationReason
         post_approval_parked_at          = $parkedAt
         changed_paths                    = @($reportRel)

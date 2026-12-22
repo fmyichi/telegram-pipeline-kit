@@ -182,6 +182,44 @@ function Set-PipelineSwitchDetailList {
         }
         $y += 6
     }
+    $wsPairs = @(, @('Workspaces', 'none'))
+    try {
+        $ws = Read-PipelineSwitchWorkspaces -SwitchHome $script:PipelineSwitchWindowHome
+        if (-not $ws.Ok) { $wsPairs = @(, @('Workspaces', 'invalid')) }
+        elseif ($ws.Absent -or @($ws.Entries).Count -eq 0) { $wsPairs = @(, @('Workspaces', 'none')) }
+        else {
+            $built = New-Object System.Collections.Generic.List[object]
+            [void]$built.Add(@('Workspaces', [string]@($ws.Entries).Count))
+            foreach ($entry in @($ws.Entries)) { [void]$built.Add(@([string]$entry.Name, [string]$entry.Root)) }
+            $wsPairs = $built.ToArray()
+        }
+    }
+    catch { $wsPairs = @(, @('Workspaces', 'invalid')) }
+    foreach ($pair in @($wsPairs)) {
+        $name = [string]$pair[0]
+        $value = [string]$pair[1]
+        $valH = Get-SwitchTextHeight $value $font $valW
+        if ($valH -lt 18) { $valH = 18 }
+        $k = New-Object System.Windows.Forms.Label
+        $k.Text = $name
+        $k.Font = $font
+        $k.ForeColor = $script:FaceMuted
+        $k.BackColor = [System.Drawing.Color]::White
+        $k.AutoSize = $false
+        $k.AutoEllipsis = $false
+        $k.SetBounds(0, $y, $keyW, $valH)
+        $v = New-Object System.Windows.Forms.Label
+        $v.Text = $value
+        $v.Font = $font
+        $v.ForeColor = $script:FaceInk
+        $v.BackColor = [System.Drawing.Color]::White
+        $v.AutoSize = $false
+        $v.AutoEllipsis = $false
+        $v.SetBounds($keyW, $y, $valW, $valH)
+        [void]$list.Controls.Add($k)
+        [void]$list.Controls.Add($v)
+        $y += $valH + 2
+    }
     if ($y -lt 4) { $y = 4 }
     $list.Height = $y
 }
@@ -638,6 +676,20 @@ function Invoke-PipelineSwitchFaceSelfTest {
     $twoProject = @($form.Controls | Where-Object { $_.Name -eq 'ProjectSwitch' }).Count
     $texts2 = @(Get-FaceButtonTexts $form)
     Write-Face 'VAL_SWITCH_FACE_TWO' (($twoProject -eq 1) -and (@($texts2) -contains 'Switch')) ("project_controls=" + $twoProject)
+    $savedHome = $script:PipelineSwitchWindowHome
+    $wsHome = Join-Path $env:TEMP ('p077-face-' + [guid]::NewGuid().ToString('n'))
+    New-Item -ItemType Directory -Force -Path $wsHome | Out-Null
+    $script:PipelineSwitchWindowHome = $wsHome
+    Update-PipelineSwitchFace -Entries $one -States $states -Ready $ready
+    $noneLabels = @(Get-DetailLabelTexts)
+    $noneOk = (@($noneLabels) -contains 'none')
+    $utf8Face = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText((Join-Path $wsHome 'workspaces.json'), "{`n", $utf8Face)
+    Update-PipelineSwitchFace -Entries $one -States $states -Ready $ready
+    $badLabels = @(Get-DetailLabelTexts)
+    $badOk = (@($badLabels) -contains 'invalid') -and (-not (@($badLabels) -contains 'State'))
+    $script:PipelineSwitchWindowHome = $savedHome
+    Write-Face 'VAL_SWITCH_FACE_WORKSPACES' ($noneOk -and $badOk) ("none=" + $noneOk + " invalid=" + $badOk)
     $form.Dispose()
     Write-Output ("PIPELINE_SWITCH_FACE_SELFTEST_RESULT fail=" + $script:FaceFail)
     if ($script:FaceFail -ne 0) { exit 1 }

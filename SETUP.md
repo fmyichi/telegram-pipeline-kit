@@ -230,38 +230,78 @@ Do these steps in order.
    Success prints `REGISTER_OK`.
 
 7. Ask the owner to confirm one new, dedicated
-   workspace folder on this PC (suggest a path such
-   as `Documents\PipelineWorkspace` and let the owner
-   accept or change it). Create the folder. Never
-   reuse an existing folder that holds the owner's
-   other work. The folder must be outside the
-   repository clone: not inside it, and not a folder
-   that contains it. The registration in step 8 is
-   refused otherwise.
+   workspace folder on this PC, and a short name
+   for it (suggest the folder
+   `Documents\PipelineWorkspace` and the name
+   `pipeline-workspace`, and let the owner accept
+   or change either). Create the folder. For this
+   first registration, never reuse an existing
+   folder that holds the owner's other work: a
+   new, dedicated folder is the safe default.
+   The folder must not overlap the repository
+   clone: not the clone itself, not inside it,
+   and not a folder that contains it. The
+   registration in step 8 is refused otherwise.
+   Later, an existing project folder elsewhere
+   on the PC can also be registered, under its
+   own name, by the same step 8 command; that
+   is not part of this first setup.
 
-8. Register the workspace. Write
-   `.pipeline-local\external-workspace.json` in the
-   clone, with exactly two keys:
-   - `root`: the **absolute** path of the folder
-     from step 7.
-   - `protected_files`: an empty list, `[]`.
-     This list names files inside the workspace
-     that jobs must never change. It starts empty:
-     entries are added later, when a real project
-     begins and its important files are known.
-   Then verify what you wrote by checking it
-   yourself: the file parses as JSON, the root
-   folder exists, and the root is neither the
-   clone, inside the clone, nor a folder
-   containing the clone. If any check fails, fix
-   the file and check again; if it still fails
-   after two attempts, stop and report what you
-   found. Do not improvise changes to the
-   mechanism's scripts to make it pass. Jobs
-   that later work on files in the workspace are
-   checked against this registration: a paper
-   that names a path outside the registered root
-   is refused.
+8. Register the workspace under its name. Read
+   `scripts\Register-PipelineWorkspace.ps1`
+   first: it records one named workspace in
+   `workspaces.json` in the switch home (the
+   folder from step 5) and writes nothing else.
+   Then run it from the clone, with `-Name` set
+   to the name from step 7, `-Root` set to the
+   folder's **absolute** path, and `-SwitchHome`
+   set to the switch home folder from step 5:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File scripts\Register-PipelineWorkspace.ps1 -Name <name> -Root "<absolute workspace path>" -SwitchHome "<switch home path>"
+   ```
+
+   Success prints `WORKSPACE_REGISTER_OK` with
+   the name. A refusal prints
+   `WORKSPACE_REGISTER_REFUSE` with a reason;
+   fix what it names and run the same command
+   again. Do not write `workspaces.json` by
+   hand, and do not improvise changes to the
+   mechanism's scripts to make it pass. If it
+   still refuses after two attempts, stop and
+   report what you found.
+
+   The registration rules, in plain terms:
+
+   - The name uses only lowercase letters,
+     digits and hyphens, and starts with a
+     letter or a digit (for example
+     `pipeline-workspace`).
+   - The root is an existing folder, given by
+     its absolute path. Registered roots must
+     not overlap each other, and a root must
+     not overlap a registered clone (step 7).
+   - Files that jobs must never change can be
+     named with the optional `-ProtectedFiles`
+     list. Each entry is the absolute path of
+     an existing file inside the root. This
+     first registration passes no protected
+     files: entries are added later, when a
+     real project begins and its important
+     files are known, by running the same
+     command again with the same name and root
+     and the full `-ProtectedFiles` list (the
+     list given replaces the previous one).
+
+   Jobs that later work on files in a workspace
+   name it in the paper; a paper that names a
+   path outside the registered root, or a
+   workspace name that is not registered, is
+   refused. More folders can be registered
+   later the same way, each under its own name:
+   an existing project folder is registered by
+   its own absolute path, never by copying it
+   into the first workspace.
 
 9. Record the installation. Create
    `PIPELINE_INSTALLATION.md` in the clone root:
@@ -331,7 +371,8 @@ Do these steps in order.
 
 12. Final report to the owner:
     - the installation id from step 3
-    - the clone path and the workspace folder path
+    - the clone path, and the registered
+      workspace as name plus folder path
     - the list of registration files you created
     - the Pipeline Switch command from step 10,
       in its own code block
@@ -388,7 +429,8 @@ Do these steps in order.
     - A job is done when the repository's outcome record says COMPLETED and you have checked the report against the paper — not when the report alone claims success.
     - Never put secrets (tokens, keys, passwords) in a paper or a report.
     - The local agent cannot improvise commands. A paper must be self-contained: goal, exact task, deliverable, boundaries.
-    - A finished job publishes its result into the repository by itself. Only a paper that declares `publication: hold` waits for my Publish decision on my PC.
+    - A finished job publishes its result into the repository by itself. Only a paper that declares `publication: hold` waits for my Publish or Discard decision,
+      which I make on Telegram (a Release decision notice with Publish and Discard buttons).
     Start with a small read-only job so we can watch one full round together.
     ```
 
@@ -767,18 +809,26 @@ stating the Canonical commit line verbatim.
 Once the dispatcher is running, notices arrive in
 your bot chat. Every notice starts with a colored
 mark and a headline, followed by the job id (or
-the name of the part that stopped). Only one
-kind ever needs your action.
+the name of the part that stopped). Two kinds
+need your action: the execution approval, and
+the release decision for a held result. The rest
+are for information only.
 
 - **🟡 Execution approval needed — (job id)**
-  A job is waiting for your decision. This is
-  the only notice with buttons: **Execute this
-  Job** starts the work, **Reject** drops the
-  job. Nothing runs until you tap Execute.
-  A normal request ends with the line
+  A job is waiting for your decision:
+  **Execute this Job** starts the work, **Reject**
+  drops the job. Nothing runs until you tap
+  Execute. A normal request ends with the line
   "Publication is automatic; this approval covers
   it." — approving also covers the result landing
-  in the repository.
+  in the repository. A job that works in a
+  registered workspace folder instead shows a
+  three-line summary: `Workspace:` with the
+  workspace name and its folder path, `Key:` with
+  a short code identifying the exact paper you
+  discussed with your director AI, and a line
+  saying whether publication is automatic or the
+  result will park for your release decision.
 - **📥 Job started — (job id)**
   You approved, and the work has begun.
   No action needed.
@@ -790,12 +840,21 @@ kind ever needs your action.
   The job finished. Its report is in the
   repository. No action needed. If the paper
   held the result back (`publication: hold`),
-  this notice says the result is parked, and
-  the Publish decision is yours, on the PC:
-  run `scripts\Publish-GitHubResidentReadyJob.ps1`
-  to publish it, or
-  `scripts\Discard-GitHubResidentReadyJob.ps1`
-  to discard it.
+  this notice instead says the work finished
+  and the result is parked — kept on the PC,
+  out of the repository — and a separate
+  Release decision notice follows it.
+- **🟡 Release decision — (job id)**
+  A held result is parked and waiting for you.
+  Tap **Publish** to put it into the repository,
+  or **Discard** to drop it. After you tap, the
+  buttons are removed from the notice. This is
+  decided here, on Telegram; you do not need to
+  be at the PC. (The PC scripts
+  `scripts\Publish-GitHubResidentReadyJob.ps1`
+  and `scripts\Discard-GitHubResidentReadyJob.ps1`
+  remain as an alternative way to make the same
+  decision at the PC.)
 - **✅ Job finalized — (job id)**
   The job's record is finalized. This notice
   has its own shape: it shows the job, the
@@ -810,7 +869,13 @@ kind ever needs your action.
   The machinery itself stopped, for example the
   sync check described in this document. Some
   of these settle by themselves. If the same one
-  keeps arriving, tell your AI.
+  keeps arriving, tell your AI. A job paper that
+  cannot be accepted at all arrives in this shape
+  too: the headline carries the job id, the
+  reason is shown in brackets, and the notice
+  says no action is needed and that alpha will
+  handle it. That one is for your director AI,
+  not for you.
 - **🟢 Recovered — (name)**
   A blocked state cleared, and things are
   moving again. No action needed.

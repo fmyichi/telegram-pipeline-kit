@@ -715,7 +715,7 @@ function Get-CursorAdapterTaskPromptForLaunch {
         }
         $regPrompt = $null
         if (Get-Command Read-ExternalWorkspaceRegistration -ErrorAction SilentlyContinue) {
-            $regPrompt = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot
+            $regPrompt = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -PaperText $JobText
         }
         if ($null -eq $regPrompt -or -not [bool]$regPrompt.Ok) {
             $why = 'EXTERNAL_WORKSPACE_NOT_REGISTERED'
@@ -731,7 +731,7 @@ function Get-CursorAdapterTaskPromptForLaunch {
         $extAllow = @()
         if ($Task.ContainsKey('external_allow_paths')) { $extAllow = @($Task['external_allow_paths']) }
         $prompt = New-ExternalWorkspaceAgentPrompt -Registration $regPrompt -ReportAbsolute $reportAbs `
-            -ReportRel $reportRel -ExternalAllow $extAllow
+            -ReportRel $reportRel -ExternalAllow $extAllow -PaperText $JobText
         return [pscustomobject]@{
             Ok = $true; Reason = ''; Prompt = $prompt; Mode = 'external_workspace_poc'
             MarkerTarget = ''; ShortHint = $reportRel
@@ -1464,7 +1464,7 @@ function Invoke-CursorAgentAdapterTask {
                 $extCommonLaunch = Join-Path $PSScriptRoot '..\..\ExternalWorkspaceCommon.ps1'
                 if (Test-Path -LiteralPath $extCommonLaunch) { . $extCommonLaunch }
             }
-            $regLaunch = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot
+            $regLaunch = Read-ExternalWorkspaceRegistration -RepoRoot $RepoRoot -PaperText $jobText
             if (-not $regLaunch.Ok) {
                 return @{
                     status = 'FAILED'; outcome = @{ kind = 'failed' }; summary = [string]$regLaunch.Reason

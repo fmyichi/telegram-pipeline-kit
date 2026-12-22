@@ -38,16 +38,22 @@ contradict it.
 - Telegram approval authorizes execution, and
   with it the automatic publication of the
   result. Only a paper that declares
-  `publication: hold` leaves publication to the
-  owner on the PC.
+  `publication: hold` leaves the Publish /
+  Discard decision to the owner, who makes it
+  on Telegram (Release decision notice) or
+  with the Publish / Discard scripts at the PC.
 
 ## While working
 
 - Stay inside the job paper's scope. Do not widen
   it, and do not widen your own permissions.
 - Do not destroy, move or restructure the owner's
-  existing folders, projects or the registered
+  existing folders, projects or a registered
   external workspace beyond what the paper asks.
+  External workspaces are registered by name in
+  the Switch home (`workspaces.json`); a paper
+  names its workspace in `external_workspace`
+  (omitted only when exactly one is registered).
 - Local agents never direct each other. All
   direction goes through the director, in the form
   of job papers.
@@ -73,9 +79,12 @@ contradict it.
 
 ## Reports
 
-- Every job returns exactly one report at
-  `docs/job-reports/<job_id>.md`, in the shape the
-  mechanism expects.
+- Every job returns exactly one report, at the
+  path its paper declares in
+  `intake_allow_paths`, in the shape the
+  mechanism expects. For an external-workspace
+  job that path is the single report file under
+  `docs/reports/<workspace-name>/`.
 - A report states: the job's purpose, what was
   done, files created or changed, findings,
   decisions and their reasons, verification and

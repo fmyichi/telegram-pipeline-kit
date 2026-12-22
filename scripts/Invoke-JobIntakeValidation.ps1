@@ -877,7 +877,7 @@ YAML list is non-canonical.
         $wakeObj = Get-Content -LiteralPath $wakePath -Raw -Encoding UTF8 | ConvertFrom-Json
         Remove-Item -LiteralPath $wakePath -Force -ErrorAction SilentlyContinue
     }
-    if ($hintDef.Ok -and $null -ne $wakeObj -and [string]$wakeObj.repo -eq 'fmyichi/houdini-ue-vr-pipeline') {
+    if ($hintDef.Ok -and $null -ne $wakeObj -and [string]$wakeObj.repo -eq 'example/kit-repo') {
         Write-Val 'VAL_BIND_DEFAULT=PASS'
     }
     else {
@@ -889,7 +889,7 @@ YAML list is non-canonical.
     New-Item -ItemType Directory -Force -Path $vfCfgDir | Out-Null
     $vfCfg = Join-Path $vfCfgDir 'repo-binding.json'
     $utf8nb = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($vfCfg, ((@{ repo = 'fmyichi/VirtualFactory58'; bound_at_utc = '2026-11-12T00:00:00Z'; bound_by = 'fixture' } | ConvertTo-Json -Compress) + "`n"), $utf8nb)
+    [System.IO.File]::WriteAllText($vfCfg, ((@{ repo = 'example/VirtualFactory58'; bound_at_utc = '2026-11-12T00:00:00Z'; bound_by = 'fixture' } | ConvertTo-Json -Compress) + "`n"), $utf8nb)
     $env:PIPELINE_REPO_BINDING_PATH = $vfCfg
     Clear-PipelineRepoBindingCache
     $idMis = Test-JobIntakeRepoIdentity -RepoRoot $main
