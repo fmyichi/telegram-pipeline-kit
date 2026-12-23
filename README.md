@@ -8,12 +8,14 @@ https://front-mission.net/quickstart/
 
 **Free — and complete as released.** This kit
 is free under the MIT license. This public
-edition is the initial release: it is complete
-as it stands, and no maintenance is planned
-for it. A maintained edition — the same kit,
-kept up to date — is planned separately, by
-subscription. There is no feature split: the
-difference is only whether updates continue.
+edition is complete as released. Separately,
+there is a maintained edition for subscribers.
+The maintained edition receives the latest
+version whenever a fix or an update is made.
+For example, the current maintained edition
+can register workspaces from the Pipeline
+Switch window. In the free public edition,
+registration is by command line.
 
 You write a short job paper (a Markdown file in this
 repository). A small dispatcher on your PC notices

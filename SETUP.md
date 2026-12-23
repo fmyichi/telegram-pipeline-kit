@@ -271,6 +271,13 @@ Do these steps in order.
    still refuses after two attempts, stop and
    report what you found.
 
+   In the maintained edition (see the
+   README), a workspace can also be
+   registered from the Pipeline Switch
+   window itself, with its Register
+   workspace button. In this edition,
+   registration is by the command above.
+
    The registration rules, in plain terms:
 
    - The name uses only lowercase letters,

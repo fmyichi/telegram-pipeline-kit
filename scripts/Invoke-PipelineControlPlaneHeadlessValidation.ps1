@@ -121,9 +121,20 @@ else {
 $fx = Join-Path $env:TEMP ("cp-headless-val-" + [guid]::NewGuid().ToString('n'))
 New-Item -ItemType Directory -Force -Path (Join-Path $fx 'scripts') | Out-Null
 $copy = @(
+    'RepoBindingCommon.ps1',
     'ApprovalGateCommon.ps1',
     'PipelineFinalizerCommon.ps1',
     'PipelineControlPlaneHostCommon.ps1',
+    'SingleJobExecutionScopeCommon.ps1',
+    'TypedExecutorBridgeCommon.ps1',
+    'AgentTaskBridgeCommon.ps1',
+    'JobIntakeCommon.ps1',
+    'JobLifecycleContinuationCommon.ps1',
+    'JobApprovalContinuationCommon.ps1',
+    'ReadyFinalizerRunnerCommon.ps1',
+    'JobPostApprovalContinuationCommon.ps1',
+    'AgentAdapterCommon.ps1',
+    'TelegramDevEntryCommon.ps1',
     'Start-PipelineControlPlaneHost.ps1',
     'Receive-TelegramApprovals.ps1'
 )

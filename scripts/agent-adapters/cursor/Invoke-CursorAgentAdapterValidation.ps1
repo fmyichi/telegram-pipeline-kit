@@ -22,6 +22,27 @@ $fail = 0
 Write-Val 'CURSOR_ADAPTER_LOCAL_VALIDATION=START'
 Write-Val ("REPO={0}" -f $repo)
 
+function Get-CursorAdapterValFileStamp([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return 'ABSENT' }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $sha = ([BitConverter]::ToString(
+            [Security.Cryptography.SHA256]::Create().ComputeHash($bytes)
+        )).Replace('-', '')
+    return ('PRESENT len={0} sha={1}' -f $bytes.Length, $sha)
+}
+
+$prodDocs = Join-Path $repo 'docs\mobile-first-telegram-single-job.md'
+$prodDocsReady = Join-Path $repo 'docs\recovery\rel007-external\mobile-first-docs-telegram-single-job-ready.md'
+$prodDocsBefore = Get-CursorAdapterValFileStamp -Path $prodDocs
+$prodDocsReadyBefore = Get-CursorAdapterValFileStamp -Path $prodDocsReady
+$prodPorcelainBefore = ''
+try {
+    $prodPorcelainBefore = ((git -C $repo status --porcelain) | Out-String)
+}
+catch {
+    $prodPorcelainBefore = 'PORCELAIN_UNREADABLE'
+}
+
 # Core boundary: cursor-specific injection keys rejected by adapter
 $inj = Test-CursorAdapterForbiddenInjection -Node @{
     job_id = 'x'; executable = 'C:\evil\agent.exe'; cli_flags = @('--yolo')
@@ -533,7 +554,19 @@ if (-not $prefOk.Ok `
     Write-Val 'VAL_DOCS_PREFERRED_ADAPTER=FAIL'; $fail++
 } else { Write-Val 'VAL_DOCS_PREFERRED_ADAPTER=PASS' }
 
-$docsScopeOk = Test-AgentAdapterMobileFirstDocsAllowScope -JobId $docsJobId -AllowPaths @($docsExpect) -RepoRoot $repo -RequireAbsentTarget
+# Create-only pass/refuse cases use a fixture root the suite owns. The committed
+# deliverable docs/mobile-first-telegram-single-job.md stays in the production tree.
+$docsAbsentRoot = Join-Path $repo '.pipeline-local\agent-adapter\val-docs-absent-target'
+$docsAbsentTarget = Join-Path $docsAbsentRoot 'docs\mobile-first-telegram-single-job.md'
+if (Test-Path -LiteralPath $docsAbsentRoot) {
+    Remove-Item -LiteralPath $docsAbsentRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $docsAbsentRoot 'docs') | Out-Null
+$docsScopeOk = Test-AgentAdapterMobileFirstDocsAllowScope -JobId $docsJobId -AllowPaths @($docsExpect) -RepoRoot $docsAbsentRoot -RequireAbsentTarget
+[System.IO.File]::WriteAllText($docsAbsentTarget, "# existing`n", (New-Object System.Text.UTF8Encoding $false))
+$docsScopeExistsGate = Test-AgentAdapterMobileFirstDocsAllowScope -JobId $docsJobId -AllowPaths @($docsExpect) `
+    -RepoRoot $docsAbsentRoot -RequireAbsentTarget
+Remove-Item -LiteralPath $docsAbsentTarget -Force
 $docsScopeMulti = Test-AgentAdapterMobileFirstDocsAllowScope -JobId $docsJobId `
     -AllowPaths @($docsExpect, 'docs/reports/2026-11-03_single-job-e2e-preparation.md') -RepoRoot $repo
 $docsScopeForeign = Test-AgentAdapterMobileFirstDocsAllowScope -JobId $docsJobId `
@@ -543,6 +576,7 @@ $docsScopeAbs = Test-AgentAdapterMobileFirstDocsAllowScope -JobId $docsJobId `
 $docsScopeParent = Test-AgentAdapterMobileFirstDocsAllowScope -JobId $docsJobId `
     -AllowPaths @('docs/../secrets.md') -RepoRoot $repo
 if (-not $docsScopeOk.Ok `
+        -or $docsScopeExistsGate.Ok -or [string]$docsScopeExistsGate.Reason -ne 'DOCS_TARGET_EXISTS' `
         -or $docsScopeMulti.Ok -or [string]$docsScopeMulti.Reason -ne 'DOCS_ALLOW_SCOPE_COUNT' `
         -or $docsScopeForeign.Ok -or [string]$docsScopeForeign.Reason -ne 'DOCS_ALLOW_SCOPE_MISMATCH' `
         -or $docsScopeAbs.Ok `
@@ -607,7 +641,7 @@ intake_allow_paths: $docsExpect
 Create the single Markdown document describing Telegram single-Job mobile-first flow.
 "@
 $docsBundle = Get-CursorAdapterTaskPromptForLaunch -Task $docsTask -JobText $docsJobText `
-    -AllowPaths @($docsExpect) -RepoRoot $repo
+    -AllowPaths @($docsExpect) -RepoRoot $docsAbsentRoot
 $docsPrompt = [string]$docsBundle.Prompt
 if (-not $docsBundle.Ok `
         -or [string]$docsBundle.Mode -ne $script:CursorAdapterMobileFirstDocsPromptMode `
@@ -657,11 +691,24 @@ if (-not $e2e011Bundle.Ok `
     Write-Val 'VAL_DOCS_COMPAT_011_012_MARKER=FAIL'; $fail++
 } else { Write-Val 'VAL_DOCS_COMPAT_011_012_MARKER=PASS' }
 
-$prodDocs = Join-Path $repo 'docs\mobile-first-telegram-single-job.md'
-$prodDocsReady = Join-Path $repo 'docs\recovery\rel007-external\mobile-first-docs-telegram-single-job-ready.md'
-if ((Test-Path -LiteralPath $prodDocs) -or (Test-Path -LiteralPath $prodDocsReady)) {
+$prodDocsAfter = Get-CursorAdapterValFileStamp -Path $prodDocs
+$prodDocsReadyAfter = Get-CursorAdapterValFileStamp -Path $prodDocsReady
+$prodPorcelainAfter = ''
+try {
+    $prodPorcelainAfter = ((git -C $repo status --porcelain) | Out-String)
+}
+catch {
+    $prodPorcelainAfter = 'PORCELAIN_UNREADABLE_AFTER'
+}
+if ($prodPorcelainBefore -ceq 'PORCELAIN_UNREADABLE' `
+        -or $prodDocsBefore -cne $prodDocsAfter `
+        -or $prodDocsReadyBefore -cne $prodDocsReadyAfter `
+        -or $prodPorcelainBefore -cne $prodPorcelainAfter) {
     Write-Val 'VAL_DOCS_NO_PROD_ARTIFACT_WRITE=FAIL'; $fail++
 } else { Write-Val 'VAL_DOCS_NO_PROD_ARTIFACT_WRITE=PASS' }
+if (Test-Path -LiteralPath $docsAbsentRoot) {
+    Remove-Item -LiteralPath $docsAbsentRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 $prompt = 'Execute Pipeline Cursor vendor adapter task. marker.'
 $joinArg = { param([string[]]$Items) return ((@($Items) | ForEach-Object { [string]$_ }) -join "`n") }
