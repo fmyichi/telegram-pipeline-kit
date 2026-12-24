@@ -127,11 +127,6 @@ if (-not $baseMatch.Success) {
     exit 1
 }
 $paperCommit = $baseMatch.Groups[1].Value
-$fullCommit = Resolve-DispatchBaseCheckCommit -Repo $repo -Rev $paperCommit
-if ([string]::IsNullOrWhiteSpace($fullCommit)) {
-    Write-Output ('DISPATCH_BASE_CHECK=FAIL reason=COMMIT_MISSING commit=' + $paperCommit)
-    exit 1
-}
 
 $section = $paperText
 $baseAt = [regex]::Match($paperText, '(?im)^Base:')
@@ -146,6 +141,12 @@ $claimRx = [regex]'`([^`]+)`\s+[—\-]\s+([0-9][0-9,]*)\s+bytes,\s+SHA-256\s+`([
 $claims = @($claimRx.Matches($section))
 if ($claims.Count -eq 0) {
     Write-Output 'DISPATCH_BASE_CHECK=FAIL reason=NO_CLAIMS'
+    exit 1
+}
+
+$fullCommit = Resolve-DispatchBaseCheckCommit -Repo $repo -Rev $paperCommit
+if ([string]::IsNullOrWhiteSpace($fullCommit)) {
+    Write-Output ('DISPATCH_BASE_CHECK=FAIL reason=COMMIT_MISSING commit=' + $paperCommit)
     exit 1
 }
 

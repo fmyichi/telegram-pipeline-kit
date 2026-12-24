@@ -163,7 +163,7 @@ if ($text -match '(?im)^## Base\s*$' -or $text -match '(?im)^Base:') {
     $ErrorActionPreference = $prev
     $baseText = ((@($baseOut) | ForEach-Object { "$_" }) -join "`n")
     # Verify also hashes blobs. Those checks need git state, so only parse failures count here.
-    $parseReasons = @('BASE_COMMIT_MISSING', 'NO_CLAIMS', 'PAPER_MISSING', 'BYTE_COUNT_UNREADABLE')
+    $parseReasons = @('BASE_COMMIT_MISSING', 'NO_CLAIMS', 'PAPER_MISSING', 'BYTE_COUNT_UNREADABLE', 'COMMIT_MISSING')
     $reason = ''
     if ($baseText -match 'reason=([A-Z0-9_]+)') { $reason = $Matches[1] }
     if ($parseReasons -contains $reason) {
