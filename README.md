@@ -9,13 +9,18 @@ https://front-mission.net/quickstart/
 **Free — and complete as released.** This kit
 is free under the MIT license. This public
 edition is complete as released. Separately,
-there is a maintained edition for subscribers.
-The maintained edition receives the latest
-version whenever a fix or an update is made.
-For example, the current maintained edition
-can register workspaces from the Pipeline
-Switch window. In the free public edition,
-registration is by command line.
+there is a maintained edition. The maintained
+edition receives fixes and updates as they
+are made. For example, the current maintained
+edition can register workspaces from the
+Pipeline Switch window. In the free public
+edition, registration is by command line.
+The maintained edition is not sold by
+subscription. Send a support tip, and you
+will receive an archive of the maintained
+edition as it stands at that time, sent to
+the email address used for the tip:
+https://donate.stripe.com/cNi7sMa0D6nc3CtbHHcV203
 
 You write a short job paper (a Markdown file in this
 repository). A small dispatcher on your PC notices
