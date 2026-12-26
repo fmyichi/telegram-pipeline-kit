@@ -146,6 +146,13 @@ Pipeline Switch hands the seat over deliberately.
 A single PC works with no extra setup — leave the
 peer installation id empty when SETUP asks.
 
+## Feedback
+
+Questions, impressions and problem reports are
+welcome as [issues](https://github.com/fmyichi/telegram-pipeline-kit/issues).
+If you tried the kit, a short note on how it went
+is appreciated.
+
 ## License
 
 MIT. See `LICENSE`.
